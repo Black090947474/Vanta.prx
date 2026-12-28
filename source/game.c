@@ -242,6 +242,22 @@ int game_read_entities(vanta_state_t* st) {
             }
         }
 
+        if (offset_valid(st->offsets.entity_aabb)) {
+            uint64_t a = ent_ptr + st->offsets.entity_aabb;
+            ent->has_box = safe_read_vec3(st, a, &ent->box_min) &&
+                           safe_read_vec3(st, a + 12, &ent->box_max) &&
+                           ent->box_max.x > ent->box_min.x && ent->box_max.x - ent->box_min.x < 32.0f &&
+                           ent->box_max.y > ent->box_min.y && ent->box_max.y - ent->box_min.y < 32.0f &&
+                           ent->box_max.z > ent->box_min.z && ent->box_max.z - ent->box_min.z < 32.0f;
+        }
+
+        ent->visible = 1;
+        if (offset_valid(st->offsets.entity_visible)) {
+            uint64_t a = ent_ptr + st->offsets.entity_visible;
+            if (addr_in_module(st, a))
+                ent->visible = *(volatile uint8_t*)a != 0;
+        }
+
         /* Compute distance from local player */
         if (st->local_valid) {
             ent->distance = vec3_dist(st->local_pos, ent->pos);
@@ -408,6 +424,32 @@ void game_patch_fall_damage(vanta_state_t* st) {
 
     volatile float* p = (volatile float*)addr;
     *p = 0.0f;
+}
+
+void game_patch_reach(vanta_state_t* st, int enable) {
+    static float original;
+    static int saved;
+
+    if (!offset_valid(st->offsets.reach_ptr) || !st->module.base ||
+        st->offsets.reach_ptr + sizeof(float) > st->module.size)
+        return;
+    uint64_t addr = st->module.base + st->offsets.reach_ptr;
+    volatile float* p = (volatile float*)addr;
+
+    if (!enable) {
+        if (saved) { *p = original; saved = 0; }
+        return;
+    }
+    if (!saved) {
+        float now = *p;
+        if (!(now >= 2.0f && now <= 12.0f))
+            return; /* not a reach distance: wrong offset or build */
+        if (!make_writable(addr, sizeof(float)))
+            return;
+        original = now;
+        saved = 1;
+    }
+    *p = (float)st->features.reach_tenths / 10.0f;
 }
 
 void game_patch_daytime(vanta_state_t* st) {

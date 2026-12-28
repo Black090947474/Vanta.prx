@@ -8,15 +8,23 @@ Builds with OpenOrbis + GoldHEN SDK. **Not yet tested on a console.**
 
 | Part | State |
 |---|---|
-| Menu (R3, D-Pad up/down, X) as system notification | implemented |
-| Player / Hostile / Passive / Chest / Item ESP, coordinates | unavailable: game offsets unknown, and drawing needs a working overlay |
-| No Fall Damage, Force Day | unavailable: game offsets unknown |
+| Menu (R3, D-Pad, X) as system notification | implemented |
+| Autoclick on held R2 / L2, 1-20 CPS | implemented, needs no game offsets |
+| Player / Mob / Item / Chest ESP, hitboxes, tracers, coordinates | code present, unavailable: offsets unknown and no working overlay |
+| Through Walls off (visible targets only) | code present, unavailable: needs a visibility flag from the game |
+| Reach 3.0-7.0, No Fall Damage, Force Day | code present, unavailable: offsets unknown |
 
-A feature whose offsets are missing shows `UNAVAILABLE` and cannot be switched on.
+CPS is limited by how often the game reads the pad: at 30 reads per second the
+practical ceiling is 15. A multiplayer server may reject extended reach.
+
+A feature whose offsets are missing shows `N/A` and cannot be switched on.
 Offsets live in `include/config.h`, with a recipe for finding each one. They
 belong to one exact game version, so one set does not fit every CUSA/update.
 
-The menu only reads the pad, it does not block input: the game still receives R3, D-Pad and X.
+Input is filtered by redirecting the game's own imports of `scePadRead` and
+`scePadReadState`. "Vanta: autoclicker ready" confirms it worked. From then on
+the game no longer sees R3, nor X and D-Pad while the menu is open. Without that
+message the menu still opens, but the autoclicker shows `N/A`.
 
 ## Install
 

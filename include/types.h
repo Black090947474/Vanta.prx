@@ -176,6 +176,10 @@ typedef struct {
     int32_t         type_id;    /* Bedrock entity type ID             */
     entity_class_t  cls;        /* our classification                 */
     float           health;     /* current HP, -1 if unknown          */
+    vec3_t          box_min;    /* world AABB, only if has_box         */
+    vec3_t          box_max;
+    int             has_box;
+    int             visible;    /* 1 unless the game says otherwise   */
     float           distance;   /* distance from local player         */
     char            name[64];   /* name tag, empty if none            */
     int             valid;      /* 1 if read succeeded                */

@@ -47,15 +47,28 @@
 /*  Feature flags                                                     */
 /* ------------------------------------------------------------------ */
 
+#define CPS_MIN    1
+#define CPS_MAX    20   /* each half-click must span a 60 Hz input poll */
+#define REACH_MIN  30   /* tenths of a block */
+#define REACH_MAX  70
+
 typedef struct {
-    int player_esp;         /* box + name + distance around players   */
-    int hostile_esp;        /* box around hostile mobs                */
-    int passive_esp;        /* box around passive mobs                */
-    int chest_esp;          /* icon/box at chest locations            */
-    int item_esp;           /* name + distance for dropped items      */
-    int coord_hud;          /* XYZ coordinate display                 */
-    int no_fall_damage;     /* zero out fall distance each frame      */
-    int force_day;          /* lock world time to noon                */
+    int autoclick;          /* pulse R2 while held                    */
+    int autoplace;          /* pulse L2 while held                    */
+    int cps;                /* CPS_MIN..CPS_MAX                       */
+    int player_esp;
+    int hostile_esp;
+    int passive_esp;
+    int item_esp;
+    int chest_esp;
+    int hitboxes;           /* real 3D AABB instead of the 2D box     */
+    int through_walls;      /* 0 = only entities flagged visible      */
+    int tracers;
+    int coord_hud;
+    int reach;
+    int reach_tenths;       /* REACH_MIN..REACH_MAX                   */
+    int no_fall_damage;
+    int force_day;
 } vanta_features_t;
 
 /* ------------------------------------------------------------------ */
@@ -67,14 +80,19 @@ typedef enum {
     MENU_OPEN   = 1,
 } menu_state_t;
 
-#define MENU_ITEM_COUNT  8  /* must match feature count */
+enum {
+    MI_AUTOCLICK, MI_AUTOPLACE, MI_CPS,
+    MI_PLAYER, MI_HOSTILE, MI_PASSIVE, MI_ITEM, MI_CHEST,
+    MI_HITBOX, MI_WALLHACK, MI_TRACER, MI_COORDS,
+    MI_REACH, MI_REACH_DIST, MI_NOFALL, MI_DAY,
+    MENU_ITEM_COUNT
+};
 
 typedef struct {
     menu_state_t state;
-    int          cursor;        /* 0 .. MENU_ITEM_COUNT-1 */
-    int          r3_held;       /* edge detection for R3  */
-    int          dpad_held;     /* edge detection for D-pad */
-    int          cross_held;    /* edge detection for X   */
+    int          cursor;
+    uint32_t     prev_buttons;  /* edge detection                     */
+    atomic_int   revision;      /* bumped on every visible change     */
 } menu_ctx_t;
 
 /* ------------------------------------------------------------------ */
@@ -101,6 +119,10 @@ typedef struct {
     /* lifecycle */
     atomic_int      running;        /* 0 = stopped, 1 = active      */
     atomic_int      initialized;    /* 1 after first successful init */
+
+    atomic_int      pad_hooked;     /* game input really passes us  */
+    uint64_t        click_r2_start; /* autoclick phase origin       */
+    uint64_t        click_l2_start;
 
     /* module info */
     vanta_module_t  module;
@@ -173,6 +195,12 @@ int  game_read_view_matrix(vanta_state_t* st);
 /* Apply no-fall-damage (zero fall distance). */
 void game_patch_fall_damage(vanta_state_t* st);
 
+/* Platform hook (main.c): make a range writable. Returns 1 on success. */
+int  make_writable(uint64_t addr, uint64_t size);
+
+/* Apply or undo the reach override. */
+void game_patch_reach(vanta_state_t* st, int enable);
+
 /* Force daytime (write noon to world time). */
 void game_patch_daytime(vanta_state_t* st);
 
@@ -222,13 +250,25 @@ void menu_update(vanta_state_t* st, uint32_t buttons);
 /* 1 if every offset (and the renderer) the item needs is available. */
 int  menu_item_available(const vanta_state_t* st, int item);
 
-/* Changes whenever the visible menu state changes. */
-int  menu_signature(vanta_state_t* st);
-
 /* Current menu line as text for a system notification. */
 void menu_text(vanta_state_t* st, char* out, size_t size);
 
 /* Render the menu overlay. */
 void menu_render(vanta_state_t* st, uint32_t* fb);
+
+/* ------------------------------------------------------------------ */
+/*  Module API - pad.c                                                */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    uint32_t clear;     /* button bits to hide from the game */
+    int      zero_r2;   /* also zero the analog trigger      */
+    int      zero_l2;
+} pad_verdict_t;
+
+int           autoclick_phase(int held, int cps, uint64_t now_us, uint64_t* start_us);
+pad_verdict_t pad_evaluate(vanta_state_t* st, uint32_t raw, uint64_t now_us);
+int           import_find(uint64_t base, uint64_t size, uint64_t target,
+                          uint64_t** slots, int count, int max);
 
 #endif /* VANTA_H */

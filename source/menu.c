@@ -1,273 +1,173 @@
 /*
- * menu.c — Toggle Menu System
- *
- * R3 to open/close, D-pad Up/Down to navigate,
- * X (Cross) to toggle features.
- *
- * Uses DualShock 4 / DualSense button masks for PS4.
+ * menu.c - Menu model, input handling and rendering.
+ * R3 opens/closes, D-pad up/down selects, X toggles, left/right changes values.
  */
-
-#include <stdint.h>
-#include <string.h>
 #include <stdio.h>
-#include "../include/vanta.h"
+#include <string.h>
+#include "vanta.h"
 
-/* ------------------------------------------------------------------ */
-/*  PS4 DualShock 4 / DualSense button masks                         */
-/*  From orbis/pad.h (OpenOrbis SDK)                                 */
-/* ------------------------------------------------------------------ */
+#define PAD_R3    0x0004u
+#define PAD_UP    0x0010u
+#define PAD_RIGHT 0x0020u
+#define PAD_DOWN  0x0040u
+#define PAD_LEFT  0x0080u
+#define PAD_CROSS 0x4000u
 
-#define PAD_BUTTON_L3        0x0002
-#define PAD_BUTTON_R3        0x0004
-#define PAD_BUTTON_UP        0x0010
-#define PAD_BUTTON_RIGHT     0x0020
-#define PAD_BUTTON_DOWN      0x0040
-#define PAD_BUTTON_LEFT      0x0080
-#define PAD_BUTTON_CROSS     0x4000  /* X button */
-#define PAD_BUTTON_CIRCLE    0x2000
-#define PAD_BUTTON_TRIANGLE  0x1000
-#define PAD_BUTTON_SQUARE    0x8000
-
-/* ------------------------------------------------------------------ */
-/*  Menu item definitions                                             */
-/* ------------------------------------------------------------------ */
+typedef enum { ITEM_TOGGLE, ITEM_INT, ITEM_TENTHS } item_kind_t;
 
 typedef struct {
-    const char* name;
-    int*        flag;
-    const char* desc;
+    const char *name;
+    const char *desc;
+    size_t      field;          /* int inside vanta_features_t */
+    item_kind_t kind;
+    int         min, max, step; /* value items only */
 } menu_item_t;
 
-/* Build the item table from the feature struct pointers */
-static menu_item_t menu_items[MENU_ITEM_COUNT];
-static int menu_items_built = 0;
+#define F(x) offsetof(vanta_features_t, x)
 
-static void build_menu_items(vanta_state_t* st) {
-    if (menu_items_built) return;
+static const menu_item_t items[MENU_ITEM_COUNT] = {
+    [MI_AUTOCLICK]  = { "Autoclick R2",  "Clicks while R2 is held",     F(autoclick),     ITEM_TOGGLE, 0, 0, 0 },
+    [MI_AUTOPLACE]  = { "Autoclick L2",  "Clicks while L2 is held",     F(autoplace),     ITEM_TOGGLE, 0, 0, 0 },
+    [MI_CPS]        = { "CPS",           "Left/Right: clicks per sec",  F(cps),           ITEM_INT, CPS_MIN, CPS_MAX, 1 },
+    [MI_PLAYER]     = { "Player ESP",    "Boxes around players",        F(player_esp),    ITEM_TOGGLE, 0, 0, 0 },
+    [MI_HOSTILE]    = { "Hostile ESP",   "Boxes around hostile mobs",   F(hostile_esp),   ITEM_TOGGLE, 0, 0, 0 },
+    [MI_PASSIVE]    = { "Passive ESP",   "Boxes around passive mobs",   F(passive_esp),   ITEM_TOGGLE, 0, 0, 0 },
+    [MI_ITEM]       = { "Item ESP",      "Boxes around dropped items",  F(item_esp),      ITEM_TOGGLE, 0, 0, 0 },
+    [MI_CHEST]      = { "Chest ESP",     "Markers on chests",           F(chest_esp),     ITEM_TOGGLE, 0, 0, 0 },
+    [MI_HITBOX]     = { "Hitboxes",      "3D boxes for enabled ESP",    F(hitboxes),      ITEM_TOGGLE, 0, 0, 0 },
+    [MI_WALLHACK]   = { "Through Walls", "Off: only visible targets",   F(through_walls), ITEM_TOGGLE, 0, 0, 0 },
+    [MI_TRACER]     = { "Tracers",       "Lines to enabled ESP",        F(tracers),       ITEM_TOGGLE, 0, 0, 0 },
+    [MI_COORDS]     = { "Coordinates",   "XYZ position display",        F(coord_hud),     ITEM_TOGGLE, 0, 0, 0 },
+    [MI_REACH]      = { "Reach",         "Overrides attack reach",      F(reach),         ITEM_TOGGLE, 0, 0, 0 },
+    [MI_REACH_DIST] = { "Reach Blocks",  "Left/Right: distance",        F(reach_tenths),  ITEM_TENTHS, REACH_MIN, REACH_MAX, 5 },
+    [MI_NOFALL]     = { "No Fall DMG",   "Resets fall distance",        F(no_fall_damage),ITEM_TOGGLE, 0, 0, 0 },
+    [MI_DAY]        = { "Force Day",     "Locks time to noon",          F(force_day),     ITEM_TOGGLE, 0, 0, 0 },
+};
 
-    int i = 0;
-    menu_items[i++] = (menu_item_t){ "Player ESP",    &st->features.player_esp,
-                                      "Boxes around players" };
-    menu_items[i++] = (menu_item_t){ "Hostile ESP",   &st->features.hostile_esp,
-                                      "Boxes around hostile mobs" };
-    menu_items[i++] = (menu_item_t){ "Passive ESP",   &st->features.passive_esp,
-                                      "Boxes around passive mobs" };
-    menu_items[i++] = (menu_item_t){ "Chest ESP",     &st->features.chest_esp,
-                                      "Markers on chests" };
-    menu_items[i++] = (menu_item_t){ "Item ESP",      &st->features.item_esp,
-                                      "Labels on dropped items" };
-    menu_items[i++] = (menu_item_t){ "Coordinates",   &st->features.coord_hud,
-                                      "XYZ position display" };
-    menu_items[i++] = (menu_item_t){ "No Fall DMG",   &st->features.no_fall_damage,
-                                      "Prevents fall damage" };
-    menu_items[i++] = (menu_item_t){ "Force Day",     &st->features.force_day,
-                                      "Locks time to noon" };
-    menu_items_built = 1;
+static int *item_value(vanta_state_t *st, int i) {
+    return (int *)((char *)&st->features + items[i].field);
 }
 
-/* ------------------------------------------------------------------ */
-/*  Availability + text form (used by the notification menu)          */
-/* ------------------------------------------------------------------ */
+/* An item is usable only when everything it depends on is known. */
+int menu_item_available(const vanta_state_t *st, int item) {
+    const vanta_offsets_t *o = &st->offsets;
 
-/* A feature is only switchable when every offset it needs is known. */
-int menu_item_available(const vanta_state_t* st, int item) {
-    const vanta_offsets_t* o = &st->offsets;
-    int player = offset_valid(o->local_player_ptr) && offset_valid(o->entity_pos);
+    if (item == MI_AUTOCLICK || item == MI_AUTOPLACE || item == MI_CPS)
+        return atomic_load(&st->pad_hooked);
+    if (!st->module.base)
+        return 0;
+
 #ifdef VANTA_OVERLAY
     int draw = st->fb.ready;
 #else
-    int draw = 0; /* boxes and text need the overlay build */
+    int draw = 0; /* drawing needs the overlay build */
 #endif
-    if (!st->module.base) return 0;
+    int view = draw && offset_valid(o->view_matrix_ptr);
+    int ents = view && offset_valid(o->entity_list_ptr) && offset_valid(o->entity_count_off) &&
+               offset_valid(o->entity_pos) && offset_valid(o->entity_type_id);
+
     switch (item) {
-        case 0: case 1: case 2: case 4:
-            return draw && offset_valid(o->view_matrix_ptr) &&
-                   offset_valid(o->entity_list_ptr) &&
-                   offset_valid(o->entity_count_off) &&
-                   offset_valid(o->entity_pos) && offset_valid(o->entity_type_id);
-        case 3:
-            return draw && offset_valid(o->view_matrix_ptr) &&
-                   offset_valid(o->block_entity_list_ptr) &&
-                   offset_valid(o->block_entity_pos) &&
-                   offset_valid(o->block_entity_type);
-        case 5: return draw && player;
-        case 6: return offset_valid(o->local_player_ptr) && offset_valid(o->fall_distance);
-        case 7: return offset_valid(o->day_time_ptr);
-        default: return 0;
+        case MI_PLAYER: case MI_HOSTILE: case MI_PASSIVE: case MI_ITEM: case MI_TRACER:
+            return ents;
+        case MI_HITBOX:   return ents && offset_valid(o->entity_aabb);
+        case MI_WALLHACK: return ents && offset_valid(o->entity_visible);
+        case MI_CHEST:
+            return view && offset_valid(o->block_entity_list_ptr) &&
+                   offset_valid(o->block_entity_pos) && offset_valid(o->block_entity_type);
+        case MI_COORDS:
+            return draw && offset_valid(o->local_player_ptr) && offset_valid(o->entity_pos);
+        case MI_REACH: case MI_REACH_DIST:
+            return offset_valid(o->reach_ptr);
+        case MI_NOFALL:
+            return offset_valid(o->local_player_ptr) && offset_valid(o->fall_distance);
+        case MI_DAY:
+            return offset_valid(o->day_time_ptr);
+        default:
+            return 0;
     }
 }
 
-int menu_signature(vanta_state_t* st) {
-    build_menu_items(st);
-    int sig = (st->menu.state == MENU_OPEN) ? 1 + (st->menu.cursor << 1) : 0;
-    for (int i = 0; i < MENU_ITEM_COUNT; i++)
-        if (*menu_items[i].flag) sig |= 1 << (8 + i);
-    return sig;
+static void item_format(vanta_state_t *st, int i, char *out, size_t size) {
+    int v = *item_value(st, i);
+    if (!menu_item_available(st, i))         snprintf(out, size, "N/A");
+    else if (items[i].kind == ITEM_INT)      snprintf(out, size, "%d", v);
+    else if (items[i].kind == ITEM_TENTHS)   snprintf(out, size, "%d.%d", v / 10, v % 10);
+    else                                     snprintf(out, size, "%s", v ? "ON" : "OFF");
 }
 
-void menu_text(vanta_state_t* st, char* out, size_t size) {
-    build_menu_items(st);
+void menu_text(vanta_state_t *st, char *out, size_t size) {
     if (st->menu.state != MENU_OPEN) {
         snprintf(out, size, "Vanta menu closed");
         return;
     }
+    char val[16];
     int i = st->menu.cursor;
-    snprintf(out, size, "VANTA %d/%d\n> %s: %s", i + 1, MENU_ITEM_COUNT,
-             menu_items[i].name,
-             !menu_item_available(st, i) ? "UNAVAILABLE" :
-             *menu_items[i].flag ? "ON" : "OFF");
+    item_format(st, i, val, sizeof(val));
+    snprintf(out, size, "VANTA %d/%d\n> %s: %s\n%s", i + 1, MENU_ITEM_COUNT, items[i].name, val,
+             menu_item_available(st, i) ? items[i].desc : "Not available in this build");
 }
 
-/* ------------------------------------------------------------------ */
-/*  Input handling                                                    */
-/* ------------------------------------------------------------------ */
+void menu_update(vanta_state_t *st, uint32_t buttons) {
+    menu_ctx_t *m = &st->menu;
+    uint32_t pressed = buttons & ~m->prev_buttons;
+    m->prev_buttons = buttons;
 
-void menu_update(vanta_state_t* st, uint32_t buttons) {
-    build_menu_items(st);
-    menu_ctx_t* m = &st->menu;
-
-    /* R3 toggle — edge detection */
-    int r3_now = (buttons & PAD_BUTTON_R3) != 0;
-    if (r3_now && !m->r3_held) {
+    if (pressed & PAD_R3) {
         m->state = (m->state == MENU_OPEN) ? MENU_CLOSED : MENU_OPEN;
-    }
-    m->r3_held = r3_now;
-
-    if (m->state != MENU_OPEN) {
-        /* keep edge state fresh so a held button does not fire on open */
-        m->dpad_held = (buttons & (PAD_BUTTON_UP | PAD_BUTTON_DOWN)) != 0;
-        m->cross_held = (buttons & PAD_BUTTON_CROSS) != 0;
+        atomic_fetch_add(&m->revision, 1);
         return;
     }
+    if (m->state != MENU_OPEN)
+        return;
 
-    /* D-pad navigation — edge detection */
-    int dpad_now = (buttons & (PAD_BUTTON_UP | PAD_BUTTON_DOWN)) != 0;
-    if (dpad_now && !m->dpad_held) {
-        if (buttons & PAD_BUTTON_UP) {
-            m->cursor--;
-            if (m->cursor < 0)
-                m->cursor = MENU_ITEM_COUNT - 1;
-        }
-        if (buttons & PAD_BUTTON_DOWN) {
-            m->cursor++;
-            if (m->cursor >= MENU_ITEM_COUNT)
-                m->cursor = 0;
+    int changed = 0;
+    if (pressed & PAD_UP) {
+        m->cursor = (m->cursor + MENU_ITEM_COUNT - 1) % MENU_ITEM_COUNT;
+        changed = 1;
+    } else if (pressed & PAD_DOWN) {
+        m->cursor = (m->cursor + 1) % MENU_ITEM_COUNT;
+        changed = 1;
+    } else if (pressed & (PAD_CROSS | PAD_LEFT | PAD_RIGHT)) {
+        const menu_item_t *it = &items[m->cursor];
+        int *v = item_value(st, m->cursor);
+        changed = 1; /* also repeats the "not available" message */
+        if (menu_item_available(st, m->cursor)) {
+            if (it->kind == ITEM_TOGGLE) {
+                if (pressed & PAD_CROSS) *v = !*v;
+            } else if (pressed & (PAD_LEFT | PAD_RIGHT)) {
+                int n = *v + ((pressed & PAD_RIGHT) ? it->step : -it->step);
+                *v = n < it->min ? it->min : n > it->max ? it->max : n;
+            }
         }
     }
-    m->dpad_held = dpad_now;
-
-    /* X button toggle — edge detection */
-    int cross_now = (buttons & PAD_BUTTON_CROSS) != 0;
-    if (cross_now && !m->cross_held) {
-        int* flag = menu_items[m->cursor].flag;
-        if (flag && menu_item_available(st, m->cursor)) {
-            *flag = !(*flag);
-        }
-    }
-    m->cross_held = cross_now;
+    if (changed)
+        atomic_fetch_add(&m->revision, 1);
 }
 
-/* ------------------------------------------------------------------ */
-/*  Menu rendering                                                    */
-/* ------------------------------------------------------------------ */
-
-void menu_render(vanta_state_t* st, uint32_t* fb) {
-    if (st->menu.state != MENU_OPEN)
-        return;
-    if (!fb || !st->fb.ready)
+void menu_render(vanta_state_t *st, uint32_t *fb) {
+    if (st->menu.state != MENU_OPEN || !fb || !st->fb.ready)
         return;
 
-    build_menu_items(st);
+    const int sw = st->fb.width, sh = st->fb.height, pitch = st->fb.pitch;
+    const int item_h = CHAR_H + 8, head_h = CHAR_H + 16;
+    const int w = 340, h = head_h + MENU_ITEM_COUNT * item_h + 8;
+    const int x = (sw - w) / 2, y = (sh - h) / 2;
 
-    /* Menu dimensions */
-    int menu_w = 320;
-    int item_h = CHAR_H + 8;
-    int header_h = CHAR_H + 16;
-    int menu_h = header_h + MENU_ITEM_COUNT * item_h + 8;
-    int menu_x = (st->fb.width - menu_w) / 2;
-    int menu_y = (st->fb.height - menu_h) / 2;
+    draw_filled_rect_alpha(fb, pitch, x, y, w, h, CLR_MENU_BG, sw, sh);
+    draw_rect(fb, pitch, x, y, w, h, CLR_MENU_BORDER, sw, sh);
+    draw_rect(fb, pitch, x, y, w, head_h, CLR_MENU_BORDER, sw, sh);
+    draw_string(fb, pitch, x + 10, y + 8, "VANTA", CLR_PURPLE, sw, sh);
 
-    /* Background */
-    draw_filled_rect_alpha(fb, st->fb.pitch,
-                           menu_x, menu_y, menu_w, menu_h,
-                           CLR_MENU_BG, st->fb.width, st->fb.height);
-
-    /* Border */
-    draw_rect(fb, st->fb.pitch,
-              menu_x, menu_y, menu_w, menu_h,
-              CLR_MENU_BORDER, st->fb.width, st->fb.height);
-    draw_rect(fb, st->fb.pitch,
-              menu_x + 1, menu_y + 1, menu_w - 2, menu_h - 2,
-              CLR_MENU_BORDER, st->fb.width, st->fb.height);
-
-    /* Header */
-    draw_string(fb, st->fb.pitch,
-                menu_x + 10, menu_y + 8,
-                "VANTA v1.0",
-                CLR_PURPLE, st->fb.width, st->fb.height);
-
-    /* Separator line */
-    int sep_y = menu_y + header_h;
-    for (int i = 0; i < menu_w - 4; i++) {
-        draw_pixel(fb, st->fb.pitch,
-                   menu_x + 2 + i, sep_y,
-                   CLR_MENU_BORDER, st->fb.width, st->fb.height);
-    }
-
-    /* Items */
-    int iy = sep_y + 4;
     for (int i = 0; i < MENU_ITEM_COUNT; i++) {
-        menu_item_t* item = &menu_items[i];
-
-        /* Selection highlight */
-        if (i == st->menu.cursor) {
-            draw_filled_rect_alpha(fb, st->fb.pitch,
-                                   menu_x + 2, iy,
-                                   menu_w - 4, item_h,
-                                   CLR_MENU_SEL,
-                                   st->fb.width, st->fb.height);
-        }
-
-        /* Feature name */
-        draw_string(fb, st->fb.pitch,
-                    menu_x + 10, iy + 4,
-                    item->name,
-                    CLR_WHITE, st->fb.width, st->fb.height);
-
-        /* On/Off indicator */
-        int is_on = item->flag ? *item->flag : 0;
-        const char* status = !menu_item_available(st, i) ? "N/A" : is_on ? "ON" : "OFF";
-        uint32_t status_color = is_on ? CLR_GREEN : CLR_RED;
-
-        int status_x = menu_x + menu_w - 50;
-        draw_string(fb, st->fb.pitch,
-                    status_x, iy + 4,
-                    status, status_color,
-                    st->fb.width, st->fb.height);
-
-        /* Description for selected item */
-        if (i == st->menu.cursor && item->desc) {
-            /* Show description below the menu */
-            int desc_y = menu_y + menu_h + 8;
-            int desc_w = (int)(strlen(item->desc)) * CHAR_W + 16;
-            draw_filled_rect_alpha(fb, st->fb.pitch,
-                                   menu_x, desc_y,
-                                   desc_w, CHAR_H + 8,
-                                   CLR_DARK_BG,
-                                   st->fb.width, st->fb.height);
-            draw_string(fb, st->fb.pitch,
-                        menu_x + 8, desc_y + 4,
-                        item->desc, CLR_GRAY,
-                        st->fb.width, st->fb.height);
-        }
-
-        iy += item_h;
+        int iy = y + head_h + 4 + i * item_h;
+        char val[16];
+        item_format(st, i, val, sizeof(val));
+        if (i == st->menu.cursor)
+            draw_filled_rect_alpha(fb, pitch, x + 2, iy, w - 4, item_h, CLR_MENU_SEL, sw, sh);
+        draw_string(fb, pitch, x + 10, iy + 4, items[i].name, CLR_WHITE, sw, sh);
+        uint32_t c = !menu_item_available(st, i) ? CLR_GRAY :
+                     (items[i].kind != ITEM_TOGGLE || *item_value(st, i)) ? CLR_GREEN : CLR_RED;
+        draw_string(fb, pitch, x + w - 10 - (int)strlen(val) * CHAR_W, iy + 4, val, c, sw, sh);
     }
-
-    /* Controls hint */
-    int hint_y = menu_y + menu_h + CHAR_H + 20;
-    draw_string(fb, st->fb.pitch,
-                menu_x, hint_y,
-                "UP/DN: Navigate  X: Toggle  R3: Close",
-                CLR_GRAY, st->fb.width, st->fb.height);
+    draw_string(fb, pitch, x, y + h + 8, items[st->menu.cursor].desc, CLR_WHITE, sw, sh);
 }

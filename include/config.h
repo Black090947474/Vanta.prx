@@ -112,6 +112,23 @@ typedef struct {
      */
     uint32_t entity_flags;
 
+    /* OFF_ENTITY_AABB - float[6]: min xyz, max xyz (assumed inline; confirm)
+     * RE RECIPE:
+     *   1. In ReClass, open the local player near entity_pos
+     *   2. Find 6 floats that move with you, where max-min is about
+     *      0.6 / 1.8 / 0.6 for a standing player
+     *   3. If the entity holds a pointer to them, adjust game.c
+     */
+    uint32_t entity_aabb;
+
+    /* OFF_ENTITY_VISIBLE - uint8, nonzero while not hidden behind blocks
+     * It is unknown whether this build stores such a flag at all.
+     * RE RECIPE:
+     *   1. Compare entity memory with a mob in view vs. behind a wall
+     *   2. Keep bytes that flip every time, reject distance/angle flags
+     */
+    uint32_t entity_visible;
+
     /* --- Local player --------------------------------------------- */
 
     /* OFF_LOCAL_PLAYER — pointer to the local player entity
@@ -172,6 +189,16 @@ typedef struct {
      */
     uint32_t fall_distance;
 
+    /* --- Reach ----------------------------------------------------- */
+
+    /* OFF_REACH - RVA of the float used as attack pick range
+     * RE RECIPE:
+     *   1. Xref the attack/pick raycast and follow its max distance
+     *   2. If it is loaded from a constant, that constant's RVA is the
+     *      value; confirm no unrelated code reads the same constant
+     */
+    uint64_t reach_ptr;
+
     /* --- Day/night cycle ------------------------------------------ */
 
     /* OFF_DAY_TIME — int32 or float, current world time (ticks)
@@ -200,6 +227,9 @@ static inline vanta_offsets_t vanta_offsets_default(void) {
     o.entity_name         = OFFSET_UNKNOWN;
     o.entity_health       = OFFSET_UNKNOWN;
     o.entity_flags        = OFFSET_UNKNOWN;
+    o.entity_aabb         = OFFSET_UNKNOWN;
+    o.entity_visible      = OFFSET_UNKNOWN;
+    o.reach_ptr           = OFFSET_UNKNOWN;
 
     o.local_player_ptr    = OFFSET_UNKNOWN;
     o.view_matrix_ptr     = OFFSET_UNKNOWN;

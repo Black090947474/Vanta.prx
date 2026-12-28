@@ -1,8 +1,10 @@
 /*
  * main.c - Vanta.prx GoldHEN plugin entry point.
  *
- * Default build: one worker thread polls the pad and shows the menu through
- * system notifications. No function hooks are installed.
+ * Default build: a worker thread shows the menu through system notifications.
+ * Pad input is filtered by redirecting the game's own import slots for
+ * scePadRead / scePadReadState; no library code is patched. Until that works
+ * the thread polls the pad itself, so the menu opens either way.
  *
  * OVERLAY=1 build (experimental): additionally hooks libSceVideoOut and draws
  * into the framebuffer, but only when the game registered LINEAR buffers.
@@ -32,7 +34,7 @@
 attr_public const char *g_pluginName    = "Vanta";
 attr_public const char *g_pluginDesc    = "Minecraft Bedrock utilities";
 attr_public const char *g_pluginAuth    = "Black090947474";
-attr_public uint32_t    g_pluginVersion = 0x00000100; /* 1.00 */
+attr_public uint32_t    g_pluginVersion = 0x00000110; /* 1.10 */
 
 vanta_state_t g_vanta;
 
@@ -50,7 +52,16 @@ static void vanta_notify(const char *text) {
     sceKernelSendNotificationRequest(0, &req, sizeof(req), 0);
 }
 
+int make_writable(uint64_t addr, uint64_t size) {
+    uint64_t lo = addr & ~0x3FFFull;
+    uint64_t hi = (addr + size + 0x3FFF) & ~0x3FFFull;
+    return sceKernelMprotect((void *)lo, hi - lo, VM_PROT_RW) == 0;
+}
+
 /* ---- Main module -------------------------------------------------- */
+
+static OrbisKernelModuleSegmentInfo g_segments[4];
+static int g_segment_count;
 
 static int resolve_module(vanta_state_t *st) {
     OrbisKernelModule handles[256];
@@ -85,11 +96,108 @@ static int resolve_module(vanta_state_t *st) {
         if (hi <= lo)
             return 0;
         klog("[Vanta] main module: %s\n", info.name);
+        g_segment_count = 0;
+        for (uint32_t s = 0; s < segs; s++)
+            if (info.segmentInfo[s].address && info.segmentInfo[s].size)
+                g_segments[g_segment_count++] = info.segmentInfo[s];
         st->module.base = lo;
         st->module.size = hi - lo;
         return 1;
     }
     return 0;
+}
+
+/* ---- Pad import redirection --------------------------------------- */
+
+#define MAX_SLOTS 16
+
+typedef int32_t (*pad_read_fn)(int32_t, OrbisPadData *, int32_t);
+typedef int32_t (*pad_state_fn)(int32_t, OrbisPadData *);
+
+static uint64_t   *g_read_slots[MAX_SLOTS], *g_state_slots[MAX_SLOTS];
+static int         g_read_count, g_state_count;
+static atomic_int  g_pad_handle = -1;
+static atomic_int  g_in_hook;
+static atomic_flag g_filter_lock = ATOMIC_FLAG_INIT;
+
+static void pad_filter(int32_t handle, OrbisPadData *data, int32_t n) {
+    if (n <= 0 || !data || handle != atomic_load(&g_pad_handle) ||
+        !atomic_load(&g_vanta.running))
+        return;
+    int newest = 0;
+    for (int i = 1; i < n; i++)
+        if (data[i].timestamp > data[newest].timestamp)
+            newest = i;
+    if (!data[newest].connected)
+        return;
+
+    while (atomic_flag_test_and_set(&g_filter_lock))
+        ;
+    atomic_store(&g_vanta.pad_hooked, 1);
+    pad_verdict_t v = pad_evaluate(&g_vanta, data[newest].buttons, sceKernelGetProcessTime());
+    atomic_flag_clear(&g_filter_lock);
+
+    for (int i = 0; i < n; i++) {
+        data[i].buttons &= ~v.clear;
+        if (v.zero_r2) data[i].analogButtons.r2 = 0;
+        if (v.zero_l2) data[i].analogButtons.l2 = 0;
+    }
+}
+
+static int32_t pad_read_hook(int32_t handle, OrbisPadData *data, int32_t num) {
+    atomic_fetch_add(&g_in_hook, 1);
+    int32_t ret = scePadRead(handle, data, num);
+    pad_filter(handle, data, ret);
+    atomic_fetch_sub(&g_in_hook, 1);
+    return ret;
+}
+
+static int32_t pad_state_hook(int32_t handle, OrbisPadData *data) {
+    atomic_fetch_add(&g_in_hook, 1);
+    int32_t ret = scePadReadState(handle, data);
+    if (ret == 0)
+        pad_filter(handle, data, 1);
+    atomic_fetch_sub(&g_in_hook, 1);
+    return ret;
+}
+
+static int slots_write(uint64_t **slots, int count, uint64_t value) {
+    int kept = 0;
+    for (int i = 0; i < count; i++) {
+        if (!make_writable((uint64_t)slots[i], 8))
+            continue;
+        __atomic_store_n(slots[i], value, __ATOMIC_SEQ_CST);
+        slots[kept++] = slots[i];
+    }
+    return kept;
+}
+
+/* Returns the number of redirected slots. Safe to call again while it is 0. */
+static int pad_install(void) {
+    pad_read_fn  read_fn  = scePadRead;
+    pad_state_fn state_fn = scePadReadState;
+    g_read_count = g_state_count = 0;
+    for (int i = 0; i < g_segment_count; i++) {
+        if (g_segments[i].prot & VM_PROT_EXECUTE)
+            continue;
+        uint64_t base = (uint64_t)g_segments[i].address, size = g_segments[i].size;
+        g_read_count  = import_find(base, size, (uint64_t)read_fn,  g_read_slots,  g_read_count,  MAX_SLOTS);
+        g_state_count = import_find(base, size, (uint64_t)state_fn, g_state_slots, g_state_count, MAX_SLOTS);
+    }
+    g_read_count  = slots_write(g_read_slots,  g_read_count,  (uint64_t)pad_read_hook);
+    g_state_count = slots_write(g_state_slots, g_state_count, (uint64_t)pad_state_hook);
+    return g_read_count + g_state_count;
+}
+
+static void pad_remove(void) {
+    pad_read_fn  read_fn  = scePadRead;
+    pad_state_fn state_fn = scePadReadState;
+    slots_write(g_read_slots,  g_read_count,  (uint64_t)read_fn);
+    slots_write(g_state_slots, g_state_count, (uint64_t)state_fn);
+    g_read_count = g_state_count = 0;
+    sceKernelUsleep(50000); /* callers that already loaded the old pointer */
+    while (atomic_load(&g_in_hook))
+        sceKernelUsleep(1000);
 }
 
 /* ---- Experimental framebuffer overlay ----------------------------- */
@@ -175,6 +283,7 @@ static void game_tick(vanta_state_t *st) {
         game_read_block_entities(st);
     else
         st->block_entity_count = 0;
+    game_patch_reach(st, f->reach);
     if (f->no_fall_damage)
         game_patch_fall_damage(st);
     if (f->force_day)
@@ -202,10 +311,11 @@ static void *vanta_thread(void *unused) {
     up.priority = ORBIS_KERNEL_PRIO_FIFO_LOWEST;
     sceUserServiceInitialize(&up); /* harmless if the game already did it */
     scePadInit();
-    vanta_notify("Vanta 1.0 loaded\nPress R3 for the menu");
+    vanta_notify("Vanta 1.1 loaded\nPress R3 for the menu");
 
     int32_t pad = -1;
-    int last_sig = menu_signature(&g_vanta), pending = 0;
+    int last_rev = atomic_load(&g_vanta.menu.revision), pending = 0;
+    int slots = 0, tries = 0, wait = 0, announced = 0;
 
     while (atomic_load(&g_vanta.running)) {
         if (pad < 0) {
@@ -213,7 +323,22 @@ static void *vanta_thread(void *unused) {
             if (sceUserServiceGetInitialUser(&user) == 0)
                 pad = scePadGetHandle(user, 0, 0); /* never open it ourselves */
         }
-        if (pad >= 0) {
+        atomic_store(&g_pad_handle, pad);
+
+        /* The import may only be bound once the game has used it: retry. */
+        if (pad >= 0 && !slots && tries < 60 && wait-- <= 0) {
+            slots = pad_install();
+            tries++;
+            wait = 60;
+            if (slots || tries == 60)
+                klog("[Vanta] pad slots: read=%d state=%d\n", g_read_count, g_state_count);
+        }
+        if (!announced && atomic_load(&g_vanta.pad_hooked)) {
+            announced = 1;
+            vanta_notify("Vanta: autoclicker ready");
+        }
+
+        if (pad >= 0 && !atomic_load(&g_vanta.pad_hooked)) {
             OrbisPadData data;
             memset(&data, 0, sizeof(data));
             if (scePadReadState(pad, &data) != 0)
@@ -223,9 +348,9 @@ static void *vanta_thread(void *unused) {
         }
 
         /* Notifications queue up, so wait until the user stops pressing. */
-        int sig = menu_signature(&g_vanta);
-        if (sig != last_sig) {
-            last_sig = sig;
+        int rev = atomic_load(&g_vanta.menu.revision);
+        if (rev != last_rev) {
+            last_rev = rev;
             pending = NOTIFY_SETTLE;
         } else if (pending > 0 && --pending == 0) {
             char text[256];
@@ -248,6 +373,8 @@ static void vanta_shutdown(void) {
         scePthreadJoin(g_thread, NULL);
         g_thread_started = 0;
     }
+    pad_remove();
+    game_patch_reach(&g_vanta, 0);
 #ifdef VANTA_OVERLAY
     overlay_remove();
 #endif
@@ -257,6 +384,9 @@ attr_public int32_t plugin_load(int32_t argc, const char *argv[]) {
     (void)argc; (void)argv;
     memset(&g_vanta, 0, sizeof(g_vanta));
     g_vanta.offsets = vanta_offsets_default();
+    g_vanta.features.cps = 10;
+    g_vanta.features.reach_tenths = REACH_MIN;
+    g_vanta.features.through_walls = 1;
     atomic_store(&g_vanta.running, 1);
 
 #ifdef VANTA_OVERLAY

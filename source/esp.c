@@ -164,6 +164,38 @@ static void esp_draw_entity_box(vanta_state_t* st, uint32_t* fb,
     }
 }
 
+/* All 12 edges of the entity's world AABB. */
+static void esp_draw_hitbox(vanta_state_t* st, uint32_t* fb,
+                            const read_entity_t* ent) {
+    if (!st->matrix_valid)
+        return;
+    vec2_t p[8];
+    int ok[8];
+    for (int i = 0; i < 8; i++) {
+        vec3_t c = { (i & 1) ? ent->box_max.x : ent->box_min.x,
+                     (i & 2) ? ent->box_max.y : ent->box_min.y,
+                     (i & 4) ? ent->box_max.z : ent->box_min.z };
+        ok[i] = world_to_screen(&st->view_proj, c, st->fb.width, st->fb.height, &p[i]);
+    }
+    for (int i = 0; i < 8; i++)
+        for (int bit = 1; bit < 8; bit <<= 1) {
+            int j = i | bit;
+            if (j != i && ok[i] && ok[j])
+                draw_line(fb, st->fb.pitch, (int)p[i].x, (int)p[i].y, (int)p[j].x, (int)p[j].y,
+                          entity_color(ent->cls), st->fb.width, st->fb.height);
+        }
+}
+
+static void esp_draw_tracer(vanta_state_t* st, uint32_t* fb,
+                            const read_entity_t* ent) {
+    vec2_t p;
+    if (!st->matrix_valid ||
+        !world_to_screen(&st->view_proj, ent->pos, st->fb.width, st->fb.height, &p))
+        return;
+    draw_line(fb, st->fb.pitch, st->fb.width / 2, st->fb.height - 1, (int)p.x, (int)p.y,
+              entity_color(ent->cls), st->fb.width, st->fb.height);
+}
+
 /* ------------------------------------------------------------------ */
 /*  Chest ESP                                                         */
 /* ------------------------------------------------------------------ */
@@ -237,19 +269,7 @@ static void esp_draw_coords(vanta_state_t* st, uint32_t* fb) {
 /* ------------------------------------------------------------------ */
 
 static void esp_draw_watermark(vanta_state_t* st, uint32_t* fb) {
-    /* Top-left corner: plugin name + active feature count */
-    int active = 0;
-    if (st->features.player_esp) active++;
-    if (st->features.hostile_esp) active++;
-    if (st->features.passive_esp) active++;
-    if (st->features.chest_esp) active++;
-    if (st->features.item_esp) active++;
-    if (st->features.coord_hud) active++;
-    if (st->features.no_fall_damage) active++;
-    if (st->features.force_day) active++;
-
-    char buf[48];
-    snprintf(buf, sizeof(buf), "VANTA [%d/8]", active);
+    const char* buf = "VANTA";
 
     /* Background */
     int text_w = (int)(strlen(buf)) * CHAR_W + 8;
@@ -280,29 +300,19 @@ void esp_render(vanta_state_t* st, uint32_t* fb) {
     /* Entity ESP */
     for (int i = 0; i < st->entity_count; i++) {
         const read_entity_t* ent = &st->entities[i];
-        if (!ent->valid)
+        const vanta_features_t* f = &st->features;
+        int on = (ent->cls == ENT_PLAYER      && f->player_esp)  ||
+                 (ent->cls == ENT_HOSTILE_MOB && f->hostile_esp) ||
+                 (ent->cls == ENT_PASSIVE_MOB && f->passive_esp) ||
+                 (ent->cls == ENT_ITEM_DROP   && f->item_esp);
+        if (!ent->valid || !on || (!f->through_walls && !ent->visible))
             continue;
-
-        switch (ent->cls) {
-            case ENT_PLAYER:
-                if (st->features.player_esp)
-                    esp_draw_entity_box(st, fb, ent);
-                break;
-            case ENT_HOSTILE_MOB:
-                if (st->features.hostile_esp)
-                    esp_draw_entity_box(st, fb, ent);
-                break;
-            case ENT_PASSIVE_MOB:
-                if (st->features.passive_esp)
-                    esp_draw_entity_box(st, fb, ent);
-                break;
-            case ENT_ITEM_DROP:
-                if (st->features.item_esp)
-                    esp_draw_entity_box(st, fb, ent);
-                break;
-            default:
-                break;
-        }
+        if (f->hitboxes && ent->has_box)
+            esp_draw_hitbox(st, fb, ent);
+        else
+            esp_draw_entity_box(st, fb, ent);
+        if (f->tracers)
+            esp_draw_tracer(st, fb, ent);
     }
 
     /* Chest ESP */
