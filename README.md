@@ -1,101 +1,46 @@
 # Vanta.prx
 
-GoldHEN plugin for Minecraft Bedrock Edition (PS4).
+GoldHEN plugin for Minecraft Bedrock Edition (PS4). Prebuilt binary: `release/Vanta.prx`.
 
-## Features
+## Status
 
-| Feature         | Hotkey / Toggle |
-|-----------------|-----------------|
-| Player ESP      | Menu toggle     |
-| Hostile Mob ESP | Menu toggle     |
-| Passive Mob ESP | Menu toggle     |
-| Chest ESP       | Menu toggle     |
-| Item ESP        | Menu toggle     |
-| XYZ Coordinates | Menu toggle     |
-| No Fall Damage  | Menu toggle     |
-| Force Daytime   | Menu toggle     |
+Builds with OpenOrbis + GoldHEN SDK. **Not yet tested on a console.**
 
-**R3** opens/closes the menu. **D-Pad Up/Down** navigates, **Cross (X)** toggles.
+| Part | State |
+|---|---|
+| Menu (R3, D-Pad up/down, X) as system notification | implemented |
+| Player / Hostile / Passive / Chest / Item ESP, coordinates | unavailable: game offsets unknown, and drawing needs a working overlay |
+| No Fall Damage, Force Day | unavailable: game offsets unknown |
 
-## Build Requirements
+A feature whose offsets are missing shows `UNAVAILABLE` and cannot be switched on.
+Offsets live in `include/config.h`, with a recipe for finding each one. They
+belong to one exact game version, so one set does not fit every CUSA/update.
 
-1. **OpenOrbis PS4 Toolchain** — [github.com/OpenOrbis/OpenOrbis-PS4-Toolchain](https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain)
-2. **GoldHEN Plugins SDK** — [github.com/GoldHEN/GoldHEN_Plugins_Repository](https://github.com/GoldHEN/GoldHEN_Plugins_Repository)
+The menu only reads the pad, it does not block input: the game still receives R3, D-Pad and X.
+
+## Install
+
+Copy `release/Vanta.prx` to `/data/GoldHEN/plugins/` and add to `/data/GoldHEN/plugins.ini`
+under your game's title ID:
+
+```ini
+[CUSAxxxxx]
+/data/GoldHEN/plugins/Vanta.prx
+```
+
+Restart the game. The notification appears about 10 seconds after launch.
+
+## Build (Linux)
+
+Needs clang, lld, the OpenOrbis toolchain and a built GoldHEN_Plugins_SDK.
 
 ```bash
-export OO_PS4_TOOLCHAIN=/path/to/OpenOrbis
-export GOLDHEN_SDK=/path/to/GoldHEN_SDK
+export OO_PS4_TOOLCHAIN=/path/to/OpenOrbis/PS4Toolchain
+export GOLDHEN_SDK=/path/to/GoldHEN_Plugins_SDK
 make
 ```
 
-Output: `Vanta.prx`
-
-## Installation
-
-1. Copy `Vanta.prx` to `/data/GoldHEN/plugins/` on PS4 via FTP
-2. Add to `/data/GoldHEN/plugins.ini`:
-
-```ini
-[default]
-/data/GoldHEN/plugins/Vanta.prx
-```
-
-Or for a specific CUSA:
-
-```ini
-[CUSA00744]
-/data/GoldHEN/plugins/Vanta.prx
-```
-
-3. Reboot game
-
-## Important: Offsets
-
-**All game-dependent offsets are currently UNKNOWN.** The plugin will load and show its menu, but ESP features require finding the actual memory offsets from the Minecraft eboot.bin.
-
-See `include/config.h` for detailed RE recipes — each offset has instructions for how to locate it in IDA/Ghidra from string xrefs and call patterns.
-
-### Quick Start for RE
-
-1. Dump eboot.bin from your Minecraft installation
-2. Load in IDA Pro or Ghidra (x86-64, FreeBSD)
-3. Follow the recipes in `config.h` to find each offset
-4. Fill in the values in `vanta_offsets_default()` or add AOB patterns to the scanner init in `main.c`
-
-### Key Offsets Needed
-
-- `entity_list_ptr` — pointer to the entity list (xref "EntityList" or "ActorList")
-- `local_player_ptr` — pointer to local player (xref "LocalPlayer" or trace from input handler)
-- `view_matrix_ptr` — view-projection matrix (xref near `glUniformMatrix4fv` equivalent or GNM draw calls)
-- `entity_pos` — offset of position vec3 within entity struct (ReClass the entity, look for 3 floats that match player XYZ)
-- See `config.h` for the full list and detailed instructions
-
-## Project Structure
-
-```
-Vanta.prx/
-├── include/
-│   ├── config.h      # All game offsets + RE recipes
-│   ├── types.h       # Math types, entity classification
-│   └── vanta.h       # Central state, forward declarations
-├── source/
-│   ├── main.c        # Plugin entry, hooks, lifecycle
-│   ├── scanner.c     # AOB pattern scanner
-│   ├── game.c        # Game memory reader
-│   ├── render.c      # Framebuffer drawing + bitmap font
-│   ├── esp.c         # ESP rendering logic
-│   └── menu.c        # Toggle menu system
-├── Makefile
-└── README.md
-```
-
-## Architecture
-
-- **Rendering**: Direct framebuffer write via `sceVideoOutSubmitFlip` hook (no ImGui dependency, no D3D — works with PS4's GNM/GNMX)
-- **Input**: `scePadReadState` hook for DualShock 4 / DualSense
-- **Memory**: Safe reads with module bounds checking, null/NaN rejection, partial-read = failure
-- **Config**: All build-dependent values in `config.h`, annotated with provenance
-
-## License
-
-For personal/educational use only.
+`make OVERLAY=1` adds experimental libSceVideoOut hooks that draw into the
+framebuffer. They only draw when the game uses linear buffers; the buffer format
+is written to the kernel log. Games that use tiled buffers or flip through
+libSceGnmDriver need a GPU-side renderer instead, which does not exist here yet.

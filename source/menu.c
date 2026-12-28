@@ -66,6 +66,59 @@ static void build_menu_items(vanta_state_t* st) {
 }
 
 /* ------------------------------------------------------------------ */
+/*  Availability + text form (used by the notification menu)          */
+/* ------------------------------------------------------------------ */
+
+/* A feature is only switchable when every offset it needs is known. */
+int menu_item_available(const vanta_state_t* st, int item) {
+    const vanta_offsets_t* o = &st->offsets;
+    int player = offset_valid(o->local_player_ptr) && offset_valid(o->entity_pos);
+#ifdef VANTA_OVERLAY
+    int draw = st->fb.ready;
+#else
+    int draw = 0; /* boxes and text need the overlay build */
+#endif
+    if (!st->module.base) return 0;
+    switch (item) {
+        case 0: case 1: case 2: case 4:
+            return draw && offset_valid(o->view_matrix_ptr) &&
+                   offset_valid(o->entity_list_ptr) &&
+                   offset_valid(o->entity_count_off) &&
+                   offset_valid(o->entity_pos) && offset_valid(o->entity_type_id);
+        case 3:
+            return draw && offset_valid(o->view_matrix_ptr) &&
+                   offset_valid(o->block_entity_list_ptr) &&
+                   offset_valid(o->block_entity_pos) &&
+                   offset_valid(o->block_entity_type);
+        case 5: return draw && player;
+        case 6: return offset_valid(o->local_player_ptr) && offset_valid(o->fall_distance);
+        case 7: return offset_valid(o->day_time_ptr);
+        default: return 0;
+    }
+}
+
+int menu_signature(vanta_state_t* st) {
+    build_menu_items(st);
+    int sig = (st->menu.state == MENU_OPEN) ? 1 + (st->menu.cursor << 1) : 0;
+    for (int i = 0; i < MENU_ITEM_COUNT; i++)
+        if (*menu_items[i].flag) sig |= 1 << (8 + i);
+    return sig;
+}
+
+void menu_text(vanta_state_t* st, char* out, size_t size) {
+    build_menu_items(st);
+    if (st->menu.state != MENU_OPEN) {
+        snprintf(out, size, "Vanta menu closed");
+        return;
+    }
+    int i = st->menu.cursor;
+    snprintf(out, size, "VANTA %d/%d\n> %s: %s", i + 1, MENU_ITEM_COUNT,
+             menu_items[i].name,
+             !menu_item_available(st, i) ? "UNAVAILABLE" :
+             *menu_items[i].flag ? "ON" : "OFF");
+}
+
+/* ------------------------------------------------------------------ */
 /*  Input handling                                                    */
 /* ------------------------------------------------------------------ */
 
@@ -80,8 +133,12 @@ void menu_update(vanta_state_t* st, uint32_t buttons) {
     }
     m->r3_held = r3_now;
 
-    if (m->state != MENU_OPEN)
+    if (m->state != MENU_OPEN) {
+        /* keep edge state fresh so a held button does not fire on open */
+        m->dpad_held = (buttons & (PAD_BUTTON_UP | PAD_BUTTON_DOWN)) != 0;
+        m->cross_held = (buttons & PAD_BUTTON_CROSS) != 0;
         return;
+    }
 
     /* D-pad navigation — edge detection */
     int dpad_now = (buttons & (PAD_BUTTON_UP | PAD_BUTTON_DOWN)) != 0;
@@ -103,7 +160,7 @@ void menu_update(vanta_state_t* st, uint32_t buttons) {
     int cross_now = (buttons & PAD_BUTTON_CROSS) != 0;
     if (cross_now && !m->cross_held) {
         int* flag = menu_items[m->cursor].flag;
-        if (flag) {
+        if (flag && menu_item_available(st, m->cursor)) {
             *flag = !(*flag);
         }
     }
@@ -179,7 +236,7 @@ void menu_render(vanta_state_t* st, uint32_t* fb) {
 
         /* On/Off indicator */
         int is_on = item->flag ? *item->flag : 0;
-        const char* status = is_on ? "ON" : "OFF";
+        const char* status = !menu_item_available(st, i) ? "N/A" : is_on ? "ON" : "OFF";
         uint32_t status_color = is_on ? CLR_GREEN : CLR_RED;
 
         int status_x = menu_x + menu_w - 50;

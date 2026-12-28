@@ -23,8 +23,6 @@
 #define FONT_FIRST   0x20
 #define FONT_LAST    0x7E
 #define FONT_SCALE   2    /* render at 2x for readability on 1080p */
-#define CHAR_W       (FONT_W * FONT_SCALE + FONT_SCALE)  /* +spacing */
-#define CHAR_H       (FONT_H * FONT_SCALE + FONT_SCALE)
 
 static const uint8_t font_data[95][7] = {
     /* ' '  */ { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 },

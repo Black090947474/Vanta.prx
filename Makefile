@@ -1,111 +1,43 @@
-# ============================================================
-#  Vanta.prx — GoldHEN Plugin Makefile
-#
-#  Requirements:
-#    1. OpenOrbis PS4 Toolchain — export OO_PS4_TOOLCHAIN=<path>
-#    2. GoldHEN Plugins SDK     — export GOLDHEN_SDK=<path>
-#
-#  Build:
-#    make          — builds Vanta.prx
-#    make clean    — removes all build artifacts
-#
-#  The OpenOrbis toolchain provides the Clang/LLVM cross-compiler
-#  targeting x86_64-pc-freebsd12-elf (PS4 Orbis OS).
-# ============================================================
-
-# ---- Toolchain paths ----
+# Vanta.prx - needs OO_PS4_TOOLCHAIN and a built GoldHEN_Plugins_SDK (GOLDHEN_SDK)
+#   make             notification menu, no hooks
+#   make OVERLAY=1   experimental framebuffer overlay
 ifndef OO_PS4_TOOLCHAIN
-    $(error OO_PS4_TOOLCHAIN is not set. Export the path to your OpenOrbis toolchain.)
+$(error OO_PS4_TOOLCHAIN is not set)
+endif
+ifndef GOLDHEN_SDK
+$(error GOLDHEN_SDK is not set)
 endif
 
-# GoldHEN SDK can be the GoldHEN_Plugins_Repository/common/ dir
-# or the standalone GoldHEN_Plugins_SDK
-GOLDHEN_SDK ?= $(OO_PS4_TOOLCHAIN)/GoldHEN_SDK
+CC      := clang
+LD      := ld.lld
+FSELF   := $(OO_PS4_TOOLCHAIN)/bin/linux/create-fself
+BUILD   := build
+OBJS    := $(patsubst source/%.c,$(BUILD)/%.o,$(wildcard source/*.c))
+LIBS    := -lSceLibcInternal -lGoldHEN_Hook -lkernel -lSceSysmodule -lScePad -lSceUserService
 
-# ---- Compiler ----
-CC      := $(OO_PS4_TOOLCHAIN)/bin/clang
-OBJCOPY := $(OO_PS4_TOOLCHAIN)/bin/objcopy
-CREATE_PRX := $(OO_PS4_TOOLCHAIN)/bin/create-fself
+CFLAGS  := --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -O2 -Wall -Wextra \
+           -isysroot $(OO_PS4_TOOLCHAIN) -isystem $(OO_PS4_TOOLCHAIN)/include \
+           -isystem $(GOLDHEN_SDK)/include -Iinclude
+ifeq ($(OVERLAY),1)
+CFLAGS  += -DVANTA_OVERLAY
+LIBS    += -lSceVideoOut
+endif
+LDFLAGS := -m elf_x86_64 -pie --script $(OO_PS4_TOOLCHAIN)/link.x -e _init \
+           --eh-frame-hdr -L$(OO_PS4_TOOLCHAIN)/lib -L$(GOLDHEN_SDK)
 
-# ---- Project ----
-TARGET  := Vanta
-PRX     := $(TARGET).prx
-OELF    := $(TARGET).oelf
+all: Vanta.prx
 
-# ---- Directories ----
-SRCDIR  := source
-INCDIR  := include
-OBJDIR  := build
+Vanta.prx: $(OBJS)
+	$(LD) $(GOLDHEN_SDK)/build/crtprx.o $(OBJS) -o $(BUILD)/Vanta.elf $(LDFLAGS) $(LIBS)
+	$(FSELF) -in=$(BUILD)/Vanta.elf -out=$(BUILD)/Vanta.oelf --lib=$@ --paid 0x3800000000000011
 
-# ---- Sources ----
-SRCS    := $(SRCDIR)/main.c     \
-           $(SRCDIR)/scanner.c  \
-           $(SRCDIR)/game.c     \
-           $(SRCDIR)/render.c   \
-           $(SRCDIR)/esp.c      \
-           $(SRCDIR)/menu.c
-
-OBJS    := $(patsubst $(SRCDIR)/%.c,$(OBJDIR)/%.o,$(SRCS))
-
-# ---- Flags ----
-# PS4 / FreeBSD target triple
-TARGET_TRIPLE := x86_64-pc-freebsd12-elf
-
-# System include paths
-SYS_INCLUDES := -isystem $(OO_PS4_TOOLCHAIN)/include \
-                -isystem $(OO_PS4_TOOLCHAIN)/include/orbis
-
-# GoldHEN SDK includes — try both common layouts
-GOLDHEN_INCLUDES := -I$(GOLDHEN_SDK) \
-                    -I$(GOLDHEN_SDK)/include
-
-# Project includes
-PROJ_INCLUDES := -I$(INCDIR)
-
-CFLAGS  := --target=$(TARGET_TRIPLE)                 \
-           -fPIC                                      \
-           -fno-builtin                               \
-           -std=c2x                                   \
-           -Wall -Wextra -Wno-unused-parameter        \
-           -O2                                        \
-           $(SYS_INCLUDES)                            \
-           $(GOLDHEN_INCLUDES)                        \
-           $(PROJ_INCLUDES)                           \
-           -DVANTA_PLUGIN
-
-# Linker flags for PRX (shared library / plugin)
-LDFLAGS := --target=$(TARGET_TRIPLE)                 \
-           -shared                                    \
-           -fuse-ld=lld                               \
-           -L$(OO_PS4_TOOLCHAIN)/lib                  \
-           -lc                                        \
-           -lkernel                                   \
-           -lScePad                                   \
-           -lSceVideoOut                              \
-           -lSceUserService                           \
-           -lSceSystemService                         \
-           -lSceSysmodule
-
-# ---- Rules ----
-.PHONY: all clean
-
-all: $(PRX)
-
-$(PRX): $(OELF)
-	$(CREATE_PRX) --paid 0x3800000000000011 $< $@
-	@echo "============================================"
-	@echo "  Built: $(PRX)"
-	@echo "  Copy to /data/GoldHEN/plugins/ on PS4"
-	@echo "============================================"
-
-$(OELF): $(OBJS)
-	$(CC) $(LDFLAGS) -o $@ $^
-
-$(OBJDIR)/%.o: $(SRCDIR)/%.c | $(OBJDIR)
+$(BUILD)/%.o: source/%.c $(wildcard include/*.h) | $(BUILD)
 	$(CC) $(CFLAGS) -c -o $@ $<
 
-$(OBJDIR):
-	@mkdir -p $(OBJDIR)
+$(BUILD):
+	mkdir -p $@
 
 clean:
-	rm -rf $(OBJDIR) $(OELF) $(PRX)
+	rm -rf $(BUILD) Vanta.prx
+
+.PHONY: all clean

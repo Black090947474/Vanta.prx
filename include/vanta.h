@@ -7,6 +7,7 @@
 #ifndef VANTA_H
 #define VANTA_H
 
+#include <stddef.h>
 #include <stdint.h>
 #include <stdatomic.h>
 #include "config.h"
@@ -33,6 +34,10 @@
 /* ------------------------------------------------------------------ */
 /*  Limits                                                            */
 /* ------------------------------------------------------------------ */
+
+/* Glyph cell of the 5x7 font at 2x scale */
+#define CHAR_W  12
+#define CHAR_H  16
 
 #define MAX_ENTITIES        512
 #define MAX_BLOCK_ENTITIES  256
@@ -213,6 +218,15 @@ void esp_render(vanta_state_t* st, uint32_t* fb);
 
 /* Process input and update menu state. */
 void menu_update(vanta_state_t* st, uint32_t buttons);
+
+/* 1 if every offset (and the renderer) the item needs is available. */
+int  menu_item_available(const vanta_state_t* st, int item);
+
+/* Changes whenever the visible menu state changes. */
+int  menu_signature(vanta_state_t* st);
+
+/* Current menu line as text for a system notification. */
+void menu_text(vanta_state_t* st, char* out, size_t size);
 
 /* Render the menu overlay. */
 void menu_render(vanta_state_t* st, uint32_t* fb);
