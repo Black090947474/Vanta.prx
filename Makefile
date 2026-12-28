@@ -1,6 +1,5 @@
 # Vanta.prx - needs OO_PS4_TOOLCHAIN and a built GoldHEN_Plugins_SDK (GOLDHEN_SDK)
-#   make             notification menu, no hooks
-#   make OVERLAY=1   experimental framebuffer overlay
+#   make
 ifndef OO_PS4_TOOLCHAIN
 $(error OO_PS4_TOOLCHAIN is not set)
 endif
@@ -18,10 +17,6 @@ LIBS    := -lSceLibcInternal -lGoldHEN_Hook -lkernel -lSceSysmodule -lScePad -lS
 CFLAGS  := --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -O2 -Wall -Wextra \
            -isysroot $(OO_PS4_TOOLCHAIN) -isystem $(OO_PS4_TOOLCHAIN)/include \
            -isystem $(GOLDHEN_SDK)/include -Iinclude
-ifeq ($(OVERLAY),1)
-CFLAGS  += -DVANTA_OVERLAY
-LIBS    += -lSceVideoOut
-endif
 LDFLAGS := -m elf_x86_64 -pie --script $(OO_PS4_TOOLCHAIN)/link.x -e _init \
            --eh-frame-hdr -L$(OO_PS4_TOOLCHAIN)/lib -L$(GOLDHEN_SDK)
 

@@ -140,6 +140,15 @@ typedef struct {
      */
     uint64_t local_player_ptr;
 
+    /* OFF_PLAYER_YAW / OFF_PLAYER_PITCH - float degrees in the local player
+     * RE RECIPE:
+     *   1. In ReClass, turn in place: yaw changes, position does not
+     *   2. Look straight down: pitch reads 90, straight up -90
+     *   3. Several copies exist; use the pair that turns the camera when written
+     */
+    uint32_t player_yaw;
+    uint32_t player_pitch;
+
     /* --- Camera / view matrix ------------------------------------- */
 
     /* OFF_VIEW_MATRIX — float[4][4] view-projection matrix
@@ -232,6 +241,8 @@ static inline vanta_offsets_t vanta_offsets_default(void) {
     o.reach_ptr           = OFFSET_UNKNOWN;
 
     o.local_player_ptr    = OFFSET_UNKNOWN;
+    o.player_yaw          = OFFSET_UNKNOWN;
+    o.player_pitch        = OFFSET_UNKNOWN;
     o.view_matrix_ptr     = OFFSET_UNKNOWN;
 
     o.block_entity_list_ptr = OFFSET_UNKNOWN;

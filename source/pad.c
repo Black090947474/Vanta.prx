@@ -1,16 +1,15 @@
-/*
- * pad.c - Controller filter: menu input and autoclicker.
- * No game offsets involved; everything here works on the pad data itself.
- */
-#include <string.h>
+/* pad.c - controller filter: menu input and input-only features */
 #include "vanta.h"
 
+#define BTN_L3    0x0002u
 #define BTN_R3    0x0004u
 #define BTN_L2    0x0100u
 #define BTN_R2    0x0200u
-#define MENU_MASK (0x4000u | 0x00F0u) /* cross + D-pad */
+#define BTN_O     0x2000u
+#define BTN_X     0x4000u
+#define MENU_MASK (BTN_X | 0x00F0u | 0x0C00u)   /* X, D-pad, L1, R1 */
 
-/* Square wave while held: returns 1 when the trigger should read as pressed. */
+/* Square wave while held: 1 when the trigger should read as pressed. */
 int autoclick_phase(int held, int cps, uint64_t now_us, uint64_t *start_us) {
     if (!held) {
         *start_us = 0;
@@ -24,37 +23,48 @@ int autoclick_phase(int held, int cps, uint64_t now_us, uint64_t *start_us) {
     return (now_us - *start_us) % period < period / 2;
 }
 
-/* Feed the newest raw buttons to the menu, then compute what the game may see. */
-pad_verdict_t pad_evaluate(vanta_state_t *st, uint32_t raw, uint64_t now_us) {
-    pad_verdict_t v = { BTN_R3, 0, 0 }; /* R3 belongs to the menu */
+pad_verdict_t pad_evaluate(vanta_state_t *st, uint32_t raw, uint8_t left_y, uint64_t now) {
+    pad_verdict_t v = { BTN_R3, 0, 0, 0, 0 };       /* R3 belongs to the menu */
 
-    menu_update(st, raw);
-    if (st->menu.state == MENU_OPEN) {
+    menu_update(st, raw, now);
+    atomic_store(&st->raw_buttons, raw);
+    if (st->menu_open) {
         v.clear |= MENU_MASK;
         st->click_r2_start = st->click_l2_start = 0;
         return v;
     }
-    if (st->features.autoclick &&
-        !autoclick_phase((raw & BTN_R2) != 0, st->features.cps, now_us, &st->click_r2_start)) {
-        v.clear |= BTN_R2;
-        v.zero_r2 = 1;
+
+    int r2 = (raw & BTN_R2) != 0, l2 = (raw & BTN_L2) != 0;
+    int aura = module_active(st, M_KILLAURA) && atomic_load(&st->aura_fire);
+    if (aura || module_active(st, M_AUTOCLICK)) {
+        if (autoclick_phase(r2 || aura, st->value[M_CPS], now, &st->click_r2_start)) {
+            v.set |= BTN_R2;
+            v.full_r2 = 1;
+        } else {
+            v.clear |= BTN_R2;
+            v.zero_r2 = 1;
+        }
     }
-    if (st->features.autoplace &&
-        !autoclick_phase((raw & BTN_L2) != 0, st->features.cps, now_us, &st->click_l2_start)) {
+    if (module_active(st, M_FASTPLACE) &&
+        !autoclick_phase(l2, st->value[M_CPS], now, &st->click_l2_start)) {
         v.clear |= BTN_L2;
         v.zero_l2 = 1;
     }
+    if (module_active(st, M_CRITICALS) && (r2 || aura))
+        v.set |= BTN_X;
+    if (module_active(st, M_SPRINT) && left_y < 48)
+        v.set |= BTN_L3;
+    if (module_active(st, M_SNEAK))
+        v.set |= BTN_O;
     return v;
 }
 
 /* Record every aligned slot in [base, base+size) that holds `target`. */
 int import_find(uint64_t base, uint64_t size, uint64_t target,
                 uint64_t **slots, int count, int max) {
-    base = (base + 7) & ~7ull;
-    for (uint64_t off = 0; off + 8 <= size && count < max; off += 8) {
-        uint64_t *p = (uint64_t *)(base + off);
-        if (*p == target)
-            slots[count++] = p;
-    }
+    uint64_t end = base + size;
+    for (uint64_t a = (base + 7) & ~7ull; a + 8 <= end && count < max; a += 8)
+        if (*(uint64_t *)a == target)
+            slots[count++] = (uint64_t *)a;
     return count;
 }

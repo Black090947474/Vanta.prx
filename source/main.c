@@ -1,13 +1,10 @@
 /*
- * main.c - Vanta.prx GoldHEN plugin entry point.
+ * main.c - Vanta.prx GoldHEN plugin entry point and PS4 glue.
  *
- * Default build: a worker thread shows the menu through system notifications.
- * Pad input is filtered by redirecting the game's own import slots for
- * scePadRead / scePadReadState; no library code is patched. Until that works
- * the thread polls the pad itself, so the menu opens either way.
- *
- * OVERLAY=1 build (experimental): additionally hooks libSceVideoOut and draws
- * into the framebuffer, but only when the game registered LINEAR buffers.
+ * The game's own import slots for the pad and GPU submit functions are
+ * redirected to this plugin; no library code is patched. The worker thread
+ * installs that, reads game data and shows notifications whenever the drawn
+ * menu is not available.
  */
 #include <stdio.h>
 #include <stddef.h>
@@ -17,7 +14,6 @@
 #include <orbis/libkernel.h>
 #include <orbis/Pad.h>
 #include <orbis/UserService.h>
-#include <orbis/VideoOut.h>
 
 #include <Common.h> /* GoldHEN_Plugins_SDK */
 
@@ -32,9 +28,9 @@
 #define NOTIFY_SETTLE    15       /* polls without change before notifying */
 
 attr_public const char *g_pluginName    = "Vanta";
-attr_public const char *g_pluginDesc    = "Minecraft Bedrock utilities";
+attr_public const char *g_pluginDesc    = "Minecraft Bedrock menu";
 attr_public const char *g_pluginAuth    = "Black090947474";
-attr_public uint32_t    g_pluginVersion = 0x00000110; /* 1.10 */
+attr_public uint32_t    g_pluginVersion = 0x00000200; /* 2.00 */
 
 vanta_state_t g_vanta;
 
@@ -56,6 +52,49 @@ int make_writable(uint64_t addr, uint64_t size) {
     uint64_t lo = addr & ~0x3FFFull;
     uint64_t hi = (addr + size + 0x3FFF) & ~0x3FFFull;
     return sceKernelMprotect((void *)lo, hi - lo, VM_PROT_RW) == 0;
+}
+
+int make_code_writable(uint64_t addr, uint64_t size) {
+    uint64_t lo = addr & ~0x3FFFull;
+    uint64_t hi = (addr + size + 0x3FFF) & ~0x3FFFull;
+    return sceKernelMprotect((void *)lo, hi - lo, VM_PROT_ALL) == 0;
+}
+
+/* 1 when [addr, addr+size) is mapped with all protection bits in `prot`. */
+static int region_has(uint64_t addr, uint64_t size, int prot) {
+    uint64_t end = addr + size;
+    if (!addr || end < addr)
+        return 0;
+    for (int i = 0; i < 64 && addr < end; i++) {
+        OrbisKernelVirtualQueryInfo q;
+        memset(&q, 0, sizeof(q));
+        if (sceKernelVirtualQuery((void *)addr, 0, &q, sizeof(q)) != 0 ||
+            (uint64_t)q.start_addr > addr || (uint64_t)q.end_addr <= addr || (q.prot & prot) != prot)
+            return 0;
+        addr = (uint64_t)q.end_addr;
+    }
+    return addr >= end;
+}
+
+int is_cpu_readable(uint64_t addr, uint64_t size) { return region_has(addr, size, 1); }
+
+int make_cpu_accessible(uint64_t addr, uint64_t size) {
+    if (region_has(addr, size, 3))
+        return 1;
+    uint64_t end = addr + size;
+    for (uint64_t a = addr; a < end;) {
+        OrbisKernelVirtualQueryInfo q;
+        memset(&q, 0, sizeof(q));
+        if (sceKernelVirtualQuery((void *)a, 0, &q, sizeof(q)) != 0 ||
+            (uint64_t)q.start_addr > a || (uint64_t)q.end_addr <= a)
+            return 0;
+        uint64_t stop = (uint64_t)q.end_addr < end ? (uint64_t)q.end_addr : end;
+        uint64_t lo = a & ~0x3FFFull, hi = (stop + 0x3FFF) & ~0x3FFFull;
+        if (sceKernelMprotect((void *)lo, hi - lo, q.prot | 3) != 0)
+            return 0;
+        a = stop;
+    }
+    return region_has(addr, size, 3); /* a call that returns 0 is no proof */
 }
 
 /* ---- Main module -------------------------------------------------- */
@@ -107,18 +146,27 @@ static int resolve_module(vanta_state_t *st) {
     return 0;
 }
 
-/* ---- Pad import redirection --------------------------------------- */
+/* ---- Import redirection ------------------------------------------- */
 
 #define MAX_SLOTS 16
 
-typedef int32_t (*pad_read_fn)(int32_t, OrbisPadData *, int32_t);
-typedef int32_t (*pad_state_fn)(int32_t, OrbisPadData *);
+typedef struct {
+    const char *name;
+    uint64_t    original;   /* 0 while unresolved */
+    uint64_t    hook;
+    uint64_t   *slots[MAX_SLOTS];
+    int         count;
+} import_t;
 
-static uint64_t   *g_read_slots[MAX_SLOTS], *g_state_slots[MAX_SLOTS];
-static int         g_read_count, g_state_count;
+enum { IMP_PAD_READ, IMP_PAD_STATE, IMP_FLIP, IMP_FLIP_WL, IMP_COUNT };
+static import_t g_imports[IMP_COUNT];
+
 static atomic_int  g_pad_handle = -1;
 static atomic_int  g_in_hook;
 static atomic_flag g_filter_lock = ATOMIC_FLAG_INIT;
+
+typedef int32_t (*pad_read_fn)(int32_t, OrbisPadData *, int32_t);
+typedef int32_t (*pad_state_fn)(int32_t, OrbisPadData *);
 
 static void pad_filter(int32_t handle, OrbisPadData *data, int32_t n) {
     if (n <= 0 || !data || handle != atomic_load(&g_pad_handle) ||
@@ -134,11 +182,13 @@ static void pad_filter(int32_t handle, OrbisPadData *data, int32_t n) {
     while (atomic_flag_test_and_set(&g_filter_lock))
         ;
     atomic_store(&g_vanta.pad_hooked, 1);
-    pad_verdict_t v = pad_evaluate(&g_vanta, data[newest].buttons, sceKernelGetProcessTime());
+    pad_verdict_t v = pad_evaluate(&g_vanta, data[newest].buttons,
+                                   data[newest].leftStick.y, sceKernelGetProcessTime());
     atomic_flag_clear(&g_filter_lock);
 
     for (int i = 0; i < n; i++) {
-        data[i].buttons &= ~v.clear;
+        data[i].buttons = (data[i].buttons & ~v.clear) | v.set;
+        if (v.full_r2) data[i].analogButtons.r2 = 255;
         if (v.zero_r2) data[i].analogButtons.r2 = 0;
         if (v.zero_l2) data[i].analogButtons.l2 = 0;
     }
@@ -161,163 +211,199 @@ static int32_t pad_state_hook(int32_t handle, OrbisPadData *data) {
     return ret;
 }
 
-static int slots_write(uint64_t **slots, int count, uint64_t value) {
-    int kept = 0;
-    for (int i = 0; i < count; i++) {
-        if (!make_writable((uint64_t)slots[i], 8))
-            continue;
-        __atomic_store_n(slots[i], value, __ATOMIC_SEQ_CST);
-        slots[kept++] = slots[i];
-    }
-    return kept;
+static int32_t flip_hook(uint32_t count, void **dcb, uint32_t *ds, void **ccb, uint32_t *cs,
+                         uint32_t vo, uint32_t index, uint32_t mode, int64_t arg) {
+    atomic_fetch_add(&g_in_hook, 1);
+    int32_t ret = overlay_flip(&g_vanta, 0, 0, count, dcb, ds, ccb, cs, vo, index, mode, arg);
+    atomic_fetch_sub(&g_in_hook, 1);
+    return ret;
 }
 
-/* Returns the number of redirected slots. Safe to call again while it is 0. */
-static int pad_install(void) {
-    pad_read_fn  read_fn  = scePadRead;
-    pad_state_fn state_fn = scePadReadState;
-    g_read_count = g_state_count = 0;
-    for (int i = 0; i < g_segment_count; i++) {
-        if (g_segments[i].prot & VM_PROT_EXECUTE)
-            continue;
-        uint64_t base = (uint64_t)g_segments[i].address, size = g_segments[i].size;
-        g_read_count  = import_find(base, size, (uint64_t)read_fn,  g_read_slots,  g_read_count,  MAX_SLOTS);
-        g_state_count = import_find(base, size, (uint64_t)state_fn, g_state_slots, g_state_count, MAX_SLOTS);
-    }
-    g_read_count  = slots_write(g_read_slots,  g_read_count,  (uint64_t)pad_read_hook);
-    g_state_count = slots_write(g_state_slots, g_state_count, (uint64_t)pad_state_hook);
-    return g_read_count + g_state_count;
+static int32_t flip_wl_hook(uint32_t wl, uint32_t count, void **dcb, uint32_t *ds, void **ccb,
+                            uint32_t *cs, uint32_t vo, uint32_t index, uint32_t mode, int64_t arg) {
+    atomic_fetch_add(&g_in_hook, 1);
+    int32_t ret = overlay_flip(&g_vanta, 1, wl, count, dcb, ds, ccb, cs, vo, index, mode, arg);
+    atomic_fetch_sub(&g_in_hook, 1);
+    return ret;
 }
 
-static void pad_remove(void) {
-    pad_read_fn  read_fn  = scePadRead;
-    pad_state_fn state_fn = scePadReadState;
-    slots_write(g_read_slots,  g_read_count,  (uint64_t)read_fn);
-    slots_write(g_state_slots, g_state_count, (uint64_t)state_fn);
-    g_read_count = g_state_count = 0;
+/* Redirect the slots of every resolved import that has none yet. */
+static void imports_install(void) {
+    for (int k = 0; k < IMP_COUNT; k++) {
+        import_t *im = &g_imports[k];
+        if (!im->original || im->count)
+            continue;
+        int found = 0, kept = 0;
+        for (int i = 0; i < g_segment_count; i++)
+            if (!(g_segments[i].prot & VM_PROT_EXECUTE))
+                found = import_find((uint64_t)g_segments[i].address, g_segments[i].size,
+                                    im->original, im->slots, found, MAX_SLOTS);
+        for (int i = 0; i < found; i++) {
+            if (!make_writable((uint64_t)im->slots[i], 8))
+                continue;
+            __atomic_store_n(im->slots[i], im->hook, __ATOMIC_SEQ_CST);
+            im->slots[kept++] = im->slots[i];
+        }
+        im->count = kept;
+        if (kept)
+            klog("[Vanta] %s: %d slot(s)\n", im->name, kept);
+    }
+}
+
+static void imports_remove(void) {
+    for (int k = 0; k < IMP_COUNT; k++) {
+        for (int i = 0; i < g_imports[k].count; i++)
+            __atomic_store_n(g_imports[k].slots[i], g_imports[k].original, __ATOMIC_SEQ_CST);
+        g_imports[k].count = 0;
+    }
     sceKernelUsleep(50000); /* callers that already loaded the old pointer */
     while (atomic_load(&g_in_hook))
         sceKernelUsleep(1000);
 }
 
-/* ---- Experimental framebuffer overlay ----------------------------- */
+/* ---- GPU side ------------------------------------------------------ */
 
-#ifdef VANTA_OVERLAY
-HOOK_INIT(sceVideoOutRegisterBuffers);
-HOOK_INIT(sceVideoOutSubmitFlip);
+static void sleep_us(uint32_t us) { sceKernelUsleep(us); }
+static uint64_t now_us(void) { return sceKernelGetProcessTime(); }
 
-static int32_t sceVideoOutRegisterBuffers_hook(int32_t handle, int32_t start,
-        void *const *addrs, int32_t num, const OrbisVideoOutBufferAttribute *attr) {
-    int32_t ret = HOOK_CONTINUE(sceVideoOutRegisterBuffers,
-        int32_t (*)(int32_t, int32_t, void *const *, int32_t,
-                    const OrbisVideoOutBufferAttribute *),
-        handle, start, addrs, num, attr);
-    if (ret < 0 || !addrs || !attr)
-        return ret;
-
-    klog("[Vanta] buffers: fmt=0x%x tmode=%d %ux%u pitch=%u start=%d num=%d\n",
-         attr->format, attr->tmode, attr->width, attr->height,
-         attr->pixelPitch, start, num);
-
-    /* Plain CPU writes into a tiled buffer only produce garbage. */
-    if (attr->tmode != ORBIS_VIDEO_OUT_TILING_MODE_LINEAR)
-        return ret;
-
-    for (int i = 0; i < num; i++) {
-        int slot = start + i;
-        if (slot < 0 || slot >= FB_MAX_BUFFERS)
-            continue;
-        g_vanta.fb.buffers[slot] = addrs[i];
-        if (slot + 1 > g_vanta.fb.buffer_count)
-            g_vanta.fb.buffer_count = slot + 1;
+/* Memory both the CPU and the GPU can use. Never freed: the GPU may still read it. */
+static void *gpu_alloc(void) {
+    const int prot = 0x33; /* CPU RW + GPU RW */
+    void *p = NULL;
+    off_t phys = 0;
+    if (sceKernelAllocateDirectMemory(0, (off_t)sceKernelGetDirectMemorySize(), 0x10000, 0x10000,
+                                      0 /* write-back onion */, &phys) == 0) {
+        if (sceKernelMapDirectMemory(&p, 0x10000, prot, 0, phys, 0x10000) == 0)
+            return p;
+        sceKernelReleaseDirectMemory(phys, 0x10000);
     }
-    g_vanta.fb.width  = (int)attr->width;
-    g_vanta.fb.height = (int)attr->height;
-    g_vanta.fb.pitch  = (int)attr->pixelPitch * 4;
-    g_vanta.fb.ready  = 1;
-    return ret;
+    p = NULL;
+    return sceKernelMapNamedFlexibleMemory(&p, 0x10000, prot, 0, "vanta") == 0 ? p : NULL;
 }
 
-static int32_t sceVideoOutSubmitFlip_hook(int32_t handle, int32_t index,
-                                          uint32_t mode, int64_t arg) {
-    if (atomic_load(&g_vanta.running) && g_vanta.fb.ready &&
-        index >= 0 && index < g_vanta.fb.buffer_count && g_vanta.fb.buffers[index]) {
-        esp_render(&g_vanta, g_vanta.fb.buffers[index]);
-        menu_render(&g_vanta, g_vanta.fb.buffers[index]);
-    }
-    return HOOK_CONTINUE(sceVideoOutSubmitFlip,
-        int32_t (*)(int32_t, int32_t, uint32_t, int64_t), handle, index, mode, arg);
-}
-
-static void overlay_remove(void) {
-    if (Detour_sceVideoOutSubmitFlip.StubPtr)      UNHOOK(sceVideoOutSubmitFlip);
-    if (Detour_sceVideoOutRegisterBuffers.StubPtr) UNHOOK(sceVideoOutRegisterBuffers);
-}
-
-static int overlay_install(void) {
-    HOOK(sceVideoOutRegisterBuffers);
-    HOOK(sceVideoOutSubmitFlip);
-    if (!Detour_sceVideoOutRegisterBuffers.StubPtr ||
-        !Detour_sceVideoOutSubmitFlip.StubPtr) {
-        overlay_remove();
+/* The GPU driver has a separate module on PS4 Pro titles, so look it up by prefix. */
+static int gnm_resolve(void) {
+    OrbisKernelModule handles[256];
+    size_t count = 0;
+    if (sceKernelGetModuleList(handles, 256, &count) != 0)
         return 0;
+    for (size_t i = 0; i < count && i < 256; i++) {
+        OrbisKernelModuleInfo info;
+        memset(&info, 0, sizeof(info));
+        info.size = sizeof(info);
+        if (sceKernelGetModuleInfo(handles[i], &info) != 0 ||
+            strncmp(info.name, "libSceGnmDriver", 15) != 0)
+            continue;
+        void *submit = NULL, *flip = NULL, *flip_wl = NULL;
+        int h = (int)handles[i];
+        sceKernelDlsym(h, "sceGnmSubmitCommandBuffers", &submit);
+        sceKernelDlsym(h, "sceGnmSubmitAndFlipCommandBuffers", &flip);
+        sceKernelDlsym(h, "sceGnmSubmitAndFlipCommandBuffersForWorkload", &flip_wl);
+        void *mem = submit && flip ? gpu_alloc() : NULL;
+        if (!mem)
+            return 0;
+        overlay_env_t env = { (gnm_submit_fn)submit, (gnm_flip_fn)flip, (gnm_flip_wl_fn)flip_wl,
+                              sleep_us, now_us, mem };
+        overlay_init(&env);
+        g_imports[IMP_FLIP].original = (uint64_t)flip;
+        g_imports[IMP_FLIP_WL].original = (uint64_t)flip_wl;
+        return 1;
     }
-    return 1;
+    return 0;
 }
-#endif
+
+static void imports_setup(void) {
+    pad_read_fn  rd = scePadRead;
+    pad_state_fn rs = scePadReadState;
+    g_imports[IMP_PAD_READ]  = (import_t){ .name = "scePadRead", .original = (uint64_t)rd, .hook = (uint64_t)pad_read_hook };
+    g_imports[IMP_PAD_STATE] = (import_t){ .name = "scePadReadState", .original = (uint64_t)rs, .hook = (uint64_t)pad_state_hook };
+    g_imports[IMP_FLIP]      = (import_t){ .name = "GnmFlip", .hook = (uint64_t)flip_hook };
+    g_imports[IMP_FLIP_WL]   = (import_t){ .name = "GnmFlipForWorkload", .hook = (uint64_t)flip_wl_hook };
+    if (!gnm_resolve())
+        klog("[Vanta] GPU driver not usable, drawn menu disabled\n");
+}
+
+/* ---- vanta.ini ----------------------------------------------------- */
+
+/* fopen from a plugin worker thread is known to crash games, use the kernel. */
+static int ini_load(vanta_state_t *st) {
+    static char text[16384];
+    int fd = sceKernelOpen("/data/GoldHEN/vanta.ini", 0, 0);
+    if (fd < 0)
+        return 2;
+    size_t len = 0;
+    for (;;) {
+        int64_t n = (int64_t)sceKernelRead(fd, text + len, sizeof(text) - 1 - len);
+        if (n <= 0 || (len += (size_t)n) >= sizeof(text) - 1)
+            break;
+    }
+    sceKernelClose(fd);
+    text[len] = 0;
+    return ini_parse(st, text);
+}
 
 /* ---- Worker thread ------------------------------------------------ */
 
 static void game_tick(vanta_state_t *st) {
-    const vanta_features_t *f = &st->features;
-    if (f->player_esp || f->hostile_esp || f->passive_esp || f->chest_esp ||
-        f->item_esp || f->coord_hud) {
+    if (offset_valid(st->offsets.local_player_ptr)) {
+        snap_lock(st);
         game_read_local_player(st);
         game_read_view_matrix(st);
-    }
-    if (f->player_esp || f->hostile_esp || f->passive_esp || f->item_esp)
         game_read_entities(st);
-    else
-        st->entity_count = 0;
-    if (f->chest_esp)
-        game_read_block_entities(st);
-    else
-        st->block_entity_count = 0;
-    game_patch_reach(st, f->reach);
-    if (f->no_fall_damage)
+        if (module_active(st, M_ESP_CHEST))
+            game_read_block_entities(st);
+        if (!module_active(st, M_BREADCRUMB)) {
+            st->crumb_count = st->crumb_next = 0;
+        } else if (st->local_valid &&
+                   (!st->crumb_count ||
+                    vec3_dist(st->local_pos, st->crumbs[(st->crumb_next + MAX_CRUMBS - 1) % MAX_CRUMBS]) > 1.0f)) {
+            st->crumbs[st->crumb_next] = st->local_pos;
+            st->crumb_next = (st->crumb_next + 1) % MAX_CRUMBS;
+            if (st->crumb_count < MAX_CRUMBS) st->crumb_count++;
+        }
+        aim_tick(st);
+        snap_unlock(st);
+    }
+    game_patch_reach(st, module_active(st, M_REACH));
+    if (module_active(st, M_NOFALL))
         game_patch_fall_damage(st);
-    if (f->force_day)
+    if (module_active(st, M_FORCEDAY))
         game_patch_daytime(st);
+    patches_sync(st, 0);
 }
 
 static void *vanta_thread(void *unused) {
     (void)unused;
-    for (int waited = 0; waited < START_DELAY_US && atomic_load(&g_vanta.running);
-         waited += 100000)
+    vanta_state_t *st = &g_vanta;
+    for (int waited = 0; waited < START_DELAY_US && atomic_load(&st->running); waited += 100000)
         sceKernelUsleep(100000);
-    if (!atomic_load(&g_vanta.running))
+    if (!atomic_load(&st->running))
         return NULL;
 
-    /* Resolved here: the eboot is certainly mapped by now. */
-    if (!resolve_module(&g_vanta) || !game_init(&g_vanta)) {
-        g_vanta.module.base = 0;
-        klog("[Vanta] eboot module not resolved\n");
-    } else {
-        klog("[Vanta] eboot base=0x%lx size=0x%lx\n",
-             (unsigned long)g_vanta.module.base, (unsigned long)g_vanta.module.size);
-    }
+    /* Late on purpose: by now the eboot is mapped and its imports are bound. */
+    if (!resolve_module(st) || !game_init(st))
+        st->module.base = 0;
+    klog("[Vanta] eboot base=0x%lx size=0x%lx\n",
+         (unsigned long)st->module.base, (unsigned long)st->module.size);
 
     OrbisUserServiceInitializeParams up;
     up.priority = ORBIS_KERNEL_PRIO_FIFO_LOWEST;
     sceUserServiceInitialize(&up); /* harmless if the game already did it */
     scePadInit();
-    vanta_notify("Vanta 1.1 loaded\nPress R3 for the menu");
+    imports_setup();
+
+    int ini = ini_load(st);
+    char text[256];
+    snprintf(text, sizeof(text), VANTA_VERSION_TEXT " loaded\nPress R3 for the menu%s",
+             ini == 0 ? "\nvanta.ini has an error" :
+             ini < 0 ? "\nvanta.ini is for another game version" : "");
+    vanta_notify(text);
 
     int32_t pad = -1;
-    int last_rev = atomic_load(&g_vanta.menu.revision), pending = 0;
-    int slots = 0, tries = 0, wait = 0, announced = 0;
+    int last_rev = atomic_load(&st->revision), pending = 0;
+    int tries = 0, wait = 0, announced = 0, told_overlay = 0;
 
-    while (atomic_load(&g_vanta.running)) {
+    while (atomic_load(&st->running)) {
         if (pad < 0) {
             int32_t user = -1;
             if (sceUserServiceGetInitialUser(&user) == 0)
@@ -325,41 +411,51 @@ static void *vanta_thread(void *unused) {
         }
         atomic_store(&g_pad_handle, pad);
 
-        /* The import may only be bound once the game has used it: retry. */
-        if (pad >= 0 && !slots && tries < 60 && wait-- <= 0) {
-            slots = pad_install();
+        /* An import may only be bound once the game has used it: retry. */
+        if (tries < 60 && wait-- <= 0) {
+            imports_install();
+            if (g_imports[IMP_FLIP].count + g_imports[IMP_FLIP_WL].count > 0 &&
+                atomic_load(&st->overlay_status) == OVL_NO_HOOK)
+                atomic_store(&st->overlay_status, OVL_SEARCHING);
             tries++;
             wait = 60;
-            if (slots || tries == 60)
-                klog("[Vanta] pad slots: read=%d state=%d\n", g_read_count, g_state_count);
         }
-        if (!announced && atomic_load(&g_vanta.pad_hooked)) {
+        if (!announced && atomic_load(&st->pad_hooked)) {
             announced = 1;
-            vanta_notify("Vanta: autoclicker ready");
+            vanta_notify("Vanta: controller features ready");
         }
 
-        if (pad >= 0 && !atomic_load(&g_vanta.pad_hooked)) {
+        if (pad >= 0 && !atomic_load(&st->pad_hooked)) {
             OrbisPadData data;
             memset(&data, 0, sizeof(data));
             if (scePadReadState(pad, &data) != 0)
                 pad = -1;
             else if (data.connected)
-                menu_update(&g_vanta, data.buttons);
+                menu_update(st, data.buttons, now_us());
         }
 
-        /* Notifications queue up, so wait until the user stops pressing. */
-        int rev = atomic_load(&g_vanta.menu.revision);
+        /* Notifications stand in for the menu while nothing is being drawn. */
+        int rev = atomic_load(&st->revision);
         if (rev != last_rev) {
             last_rev = rev;
             pending = NOTIFY_SETTLE;
         } else if (pending > 0 && --pending == 0) {
-            char text[256];
-            menu_text(&g_vanta, text, sizeof(text));
-            vanta_notify(text);
+            int drawn = now_us() - atomic_load(&st->last_draw_us) < 1000000 &&
+                        atomic_load(&st->last_draw_us) != 0;
+            if (!drawn) {
+                menu_text(st, text, sizeof(text));
+                vanta_notify(text);
+                if (st->menu_open && !told_overlay) {
+                    told_overlay = 1;
+                    snprintf(text, sizeof(text), "Vanta: drawn menu unavailable\n%s",
+                             overlay_status_text(atomic_load(&st->overlay_status)));
+                    vanta_notify(text);
+                }
+            }
         }
 
-        if (g_vanta.module.base)
-            game_tick(&g_vanta);
+        if (st->module.base)
+            game_tick(st);
         sceKernelUsleep(pad >= 0 ? POLL_US : 500000);
     }
     return NULL;
@@ -373,26 +469,18 @@ static void vanta_shutdown(void) {
         scePthreadJoin(g_thread, NULL);
         g_thread_started = 0;
     }
-    pad_remove();
+    imports_remove();
     game_patch_reach(&g_vanta, 0);
-#ifdef VANTA_OVERLAY
-    overlay_remove();
-#endif
+    patches_sync(&g_vanta, 1);
 }
 
 attr_public int32_t plugin_load(int32_t argc, const char *argv[]) {
     (void)argc; (void)argv;
     memset(&g_vanta, 0, sizeof(g_vanta));
     g_vanta.offsets = vanta_offsets_default();
-    g_vanta.features.cps = 10;
-    g_vanta.features.reach_tenths = REACH_MIN;
-    g_vanta.features.through_walls = 1;
+    modules_defaults(&g_vanta);
     atomic_store(&g_vanta.running, 1);
 
-#ifdef VANTA_OVERLAY
-    if (!overlay_install())
-        klog("[Vanta] overlay hooks failed, menu uses notifications only\n");
-#endif
     int ret = scePthreadCreate(&g_thread, NULL, vanta_thread, NULL, "vanta");
     if (ret != 0) {
         klog("[Vanta] scePthreadCreate failed: 0x%08x\n", ret);

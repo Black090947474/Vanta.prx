@@ -1,42 +1,67 @@
 # Vanta.prx
 
-GoldHEN plugin for Minecraft Bedrock Edition (PS4). Prebuilt binary: `release/Vanta.prx`.
+GoldHEN plugin for Minecraft Bedrock Edition (PS4) with a drawn panel menu.
+Prebuilt binary: `release/Vanta.prx`.
+
+![PC simulation of the menu](release/menu-preview.png)
+
+*The picture is a PC simulation of the drawing code, not a console capture.*
 
 ## Status
 
 Builds with OpenOrbis + GoldHEN SDK. **Not yet tested on a console.**
 
-| Part | State |
+| Group | State |
 |---|---|
-| Menu (R3, D-Pad, X) as system notification | implemented |
-| Autoclick on held R2 / L2, 1-20 CPS | implemented, needs no game offsets |
-| Player / Mob / Item / Chest ESP, hitboxes, tracers, coordinates | code present, unavailable: offsets unknown and no working overlay |
-| Through Walls off (visible targets only) | code present, unavailable: needs a visibility flag from the game |
-| Reach 3.0-7.0, No Fall Damage, Force Day | code present, unavailable: offsets unknown |
+| Panel menu, colors, panel visibility, Status HUD | implemented |
+| Autoclick R2, CPS, Fast Place, Criticals, Sprint, Sneak | implemented through controller input, no game data needed |
+| Kill Aura, Click Aimbot, Bow Aimbot, ESP, Hitboxes, Tracer, Nametags, Breadcrumb, Coordinates, Reach, NoFall, Force Day | logic implemented, locked until offsets are in `vanta.ini` |
+| Everything else in the menu | menu entry only; can be driven by a byte patch in `vanta.ini`. Features such as Nuker, Auto Farm or Chest Stealer will also need real code once the game functions are known |
 
-CPS is limited by how often the game reads the pad: at 30 reads per second the
-practical ceiling is 15. A multiplayer server may reject extended reach.
+Locked features are grey and cannot be switched on.
 
-A feature whose offsets are missing shows `N/A` and cannot be switched on.
-Offsets live in `include/config.h`, with a recipe for finding each one. They
-belong to one exact game version, so one set does not fit every CUSA/update.
+## Controls
 
-Input is filtered by redirecting the game's own imports of `scePadRead` and
-`scePadReadState`. "Vanta: autoclicker ready" confirms it worked. From then on
-the game no longer sees R3, nor X and D-Pad while the menu is open. Without that
-message the menu still opens, but the autoclicker shows `N/A`.
+R3 opens/closes, D-Pad moves, X toggles, L1/R1 changes a value. The game does
+not see these buttons while the menu is open, and never sees R3.
+Sprint and Sneak press the default buttons L3 and O.
+
+If the menu cannot be drawn it appears as notifications, with the reason.
 
 ## Install
 
-Copy `release/Vanta.prx` to `/data/GoldHEN/plugins/` and add to `/data/GoldHEN/plugins.ini`
-under your game's title ID:
+Copy `release/Vanta.prx` to `/data/GoldHEN/plugins/` and add to `/data/GoldHEN/plugins.ini`:
 
 ```ini
 [CUSAxxxxx]
 /data/GoldHEN/plugins/Vanta.prx
 ```
 
-Restart the game. The notification appears about 10 seconds after launch.
+## /data/GoldHEN/vanta.ini (optional)
+
+```ini
+; numbers are hexadecimal
+; size = eboot image size, must match the running game exactly
+size=0x0
+offset.local_player_ptr=0x0
+; RVA : expected bytes : new bytes
+patch.Flight=0x0:7405:9090
+```
+
+The values above are placeholders, not real data. Offset names are the fields in
+`include/config.h`, which also explains how to find each one. A patch is ignored
+unless its expected bytes are found in the running game.
+
+## How drawing works
+
+While something is on screen, the flip call is split: the game's commands are
+submitted with a fence, the plugin draws into the finished frame, then the
+game's own flip packet is submitted. This costs some frame rate. With nothing to
+draw, the call is forwarded unchanged. If the GPU does not answer within 250 ms,
+drawing stays off until the game is restarted.
+
+References: shadPS4 and PS4-Ambilight (display tiling, flip packet), libpsrender (idea
+of finding the render target in the command stream). No code was copied from them.
 
 ## Build (Linux)
 
@@ -47,8 +72,3 @@ export OO_PS4_TOOLCHAIN=/path/to/OpenOrbis/PS4Toolchain
 export GOLDHEN_SDK=/path/to/GoldHEN_Plugins_SDK
 make
 ```
-
-`make OVERLAY=1` adds experimental libSceVideoOut hooks that draw into the
-framebuffer. They only draw when the game uses linear buffers; the buffer format
-is written to the kernel log. Games that use tiled buffers or flip through
-libSceGnmDriver need a GPU-side renderer instead, which does not exist here yet.

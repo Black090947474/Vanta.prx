@@ -12,7 +12,7 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
-#include "../include/vanta.h"
+#include "vanta.h"
 
 /* ------------------------------------------------------------------ */
 /*  Safe memory read helpers                                          */
@@ -449,7 +449,7 @@ void game_patch_reach(vanta_state_t* st, int enable) {
         original = now;
         saved = 1;
     }
-    *p = (float)st->features.reach_tenths / 10.0f;
+    *p = (float)st->value[M_REACH_DIST] / 10.0f;
 }
 
 void game_patch_daytime(vanta_state_t* st) {
@@ -467,4 +467,21 @@ void game_patch_daytime(vanta_state_t* st) {
     /* Minecraft noon = 6000 ticks */
     volatile int32_t* p = (volatile int32_t*)time_ptr;
     *p = 6000;
+}
+
+int game_write_angles(vanta_state_t* st, float yaw, float pitch) {
+    uint64_t lp = 0;
+    float now_yaw, now_pitch;
+    if (!st->module.base || !offset_valid(st->offsets.local_player_ptr) ||
+        !offset_valid(st->offsets.player_yaw) || !offset_valid(st->offsets.player_pitch) ||
+        !float_sane(yaw) || !float_sane(pitch) ||
+        !safe_read_ptr(st, st->module.base + st->offsets.local_player_ptr, &lp) ||
+        !safe_read_float(st, lp + st->offsets.player_yaw, &now_yaw) ||
+        !safe_read_float(st, lp + st->offsets.player_pitch, &now_pitch))
+        return 0;
+    if (!(now_pitch >= -90.5f && now_pitch <= 90.5f))
+        return 0; /* not a pitch: wrong offset */
+    *(volatile float*)(lp + st->offsets.player_yaw) = yaw;
+    *(volatile float*)(lp + st->offsets.player_pitch) = pitch;
+    return 1;
 }
