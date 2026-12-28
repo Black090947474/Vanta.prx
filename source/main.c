@@ -31,7 +31,7 @@
 attr_public const char *g_pluginName    = "Vanta";
 attr_public const char *g_pluginDesc    = "Minecraft Bedrock menu";
 attr_public const char *g_pluginAuth    = "Black090947474";
-attr_public uint32_t    g_pluginVersion = 0x00000240; /* 2.40 */
+attr_public uint32_t    g_pluginVersion = 0x00000250; /* 2.50 */
 
 vanta_state_t g_vanta;
 
@@ -108,7 +108,7 @@ static int g_segment_count;
 static int resolve_module(vanta_state_t *st, int allow_fallback) {
     OrbisKernelModule handles[256];
     size_t count = 0;
-    if (sceKernelGetModuleList(handles, 256, &count) != 0 || count == 0)
+    if (sceKernelGetModuleList(handles, sizeof(handles), &count) != 0 || count == 0)
         return 0;
     if (count > 256)
         count = 256;
@@ -341,7 +341,7 @@ static int find_slots(uint64_t target, uint64_t **slots, int other_modules) {
         return found;
     OrbisKernelModule handles[256];
     size_t count = 0;
-    if (sceKernelGetModuleList(handles, 256, &count) != 0)
+    if (sceKernelGetModuleList(handles, sizeof(handles), &count) != 0)
         return 0;
     for (size_t i = 0; i < count && i < 256 && !found; i++) {
         OrbisKernelModuleInfo info;
@@ -390,7 +390,7 @@ static void redirect_all(void) {
     redirect_segments(g_segments, g_segment_count, -1);
     OrbisKernelModule handles[256];
     size_t count = 0;
-    if (sceKernelGetModuleList(handles, 256, &count) != 0)
+    if (sceKernelGetModuleList(handles, sizeof(handles), &count) != 0)
         return;
     for (size_t i = 0; i < count && i < 256; i++) {
         OrbisKernelModuleInfo info;
@@ -452,7 +452,7 @@ static int gnm_resolve(vanta_state_t *st) {
     OrbisKernelModule handles[256];
     size_t count = 0;
     int seen = 0;
-    if (sceKernelGetModuleList(handles, 256, &count) != 0)
+    if (sceKernelGetModuleList(handles, sizeof(handles), &count) != 0)
         return 0;
     for (size_t i = 0; i < count && i < 256; i++) {
         OrbisKernelModuleInfo info;
@@ -499,7 +499,7 @@ static int gnm_resolve(vanta_state_t *st) {
 static uint64_t find_export(const char *module, const char *symbol) {
     OrbisKernelModule handles[256];
     size_t count = 0;
-    if (sceKernelGetModuleList(handles, 256, &count) != 0)
+    if (sceKernelGetModuleList(handles, sizeof(handles), &count) != 0)
         return 0;
     for (size_t i = 0; i < count && i < 256; i++) {
         OrbisKernelModuleInfo info;

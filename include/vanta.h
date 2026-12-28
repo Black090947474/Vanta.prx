@@ -8,7 +8,7 @@
 #include "config.h"
 #include "types.h"
 
-#define VANTA_VERSION_TEXT "Vanta 2.4"
+#define VANTA_VERSION_TEXT "Vanta 2.5"
 
 #define MAX_ENTITIES        512
 #define MAX_BLOCK_ENTITIES  256
