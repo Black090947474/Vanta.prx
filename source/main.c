@@ -30,7 +30,7 @@
 attr_public const char *g_pluginName    = "Vanta";
 attr_public const char *g_pluginDesc    = "Minecraft Bedrock menu";
 attr_public const char *g_pluginAuth    = "Black090947474";
-attr_public uint32_t    g_pluginVersion = 0x00000200; /* 2.00 */
+attr_public uint32_t    g_pluginVersion = 0x00000210; /* 2.10 */
 
 vanta_state_t g_vanta;
 
@@ -168,6 +168,11 @@ static atomic_flag g_filter_lock = ATOMIC_FLAG_INIT;
 typedef int32_t (*pad_read_fn)(int32_t, OrbisPadData *, int32_t);
 typedef int32_t (*pad_state_fn)(int32_t, OrbisPadData *);
 
+static pad_input_t pad_input(const OrbisPadData *d) {
+    return (pad_input_t){ d->buttons, d->leftStick.x, d->leftStick.y,
+                          d->rightStick.x, d->rightStick.y };
+}
+
 static void pad_filter(int32_t handle, OrbisPadData *data, int32_t n) {
     if (n <= 0 || !data || handle != atomic_load(&g_pad_handle) ||
         !atomic_load(&g_vanta.running))
@@ -179,11 +184,11 @@ static void pad_filter(int32_t handle, OrbisPadData *data, int32_t n) {
     if (!data[newest].connected)
         return;
 
+    pad_input_t in = pad_input(&data[newest]);
     while (atomic_flag_test_and_set(&g_filter_lock))
         ;
     atomic_store(&g_vanta.pad_hooked, 1);
-    pad_verdict_t v = pad_evaluate(&g_vanta, data[newest].buttons,
-                                   data[newest].leftStick.y, sceKernelGetProcessTime());
+    pad_verdict_t v = pad_evaluate(&g_vanta, &in, sceKernelGetProcessTime());
     atomic_flag_clear(&g_filter_lock);
 
     for (int i = 0; i < n; i++) {
@@ -191,6 +196,9 @@ static void pad_filter(int32_t handle, OrbisPadData *data, int32_t n) {
         if (v.full_r2) data[i].analogButtons.r2 = 255;
         if (v.zero_r2) data[i].analogButtons.r2 = 0;
         if (v.zero_l2) data[i].analogButtons.l2 = 0;
+        if (v.center_sticks)
+            data[i].leftStick.x = data[i].leftStick.y =
+                data[i].rightStick.x = data[i].rightStick.y = 128;
     }
 }
 
@@ -430,8 +438,10 @@ static void *vanta_thread(void *unused) {
             memset(&data, 0, sizeof(data));
             if (scePadReadState(pad, &data) != 0)
                 pad = -1;
-            else if (data.connected)
-                menu_update(st, data.buttons, now_us());
+            else if (data.connected) {
+                pad_input_t in = pad_input(&data);
+                menu_update(st, &in, now_us());
+            }
         }
 
         /* Notifications stand in for the menu while nothing is being drawn. */

@@ -16,12 +16,27 @@ static uint32_t text_on(uint32_t bg) {
     return l > 140 ? 0xFF101010u : COL_TEXT;
 }
 
+/* White cross with a dark outline and an open centre */
+static void crosshair(const canvas_t *c, int x, int y) {
+    const int s = c->scale;
+    for (int pass = 0; pass < 2; pass++) {
+        const int o = pass ? 0 : s;     /* outline first */
+        const uint32_t col = pass ? 0xFFFFFFFFu : 0xFF000000u;
+        draw_fill(c, x - 9 * s - o, y - s - o, 7 * s + 2 * o, 2 * s + 2 * o, col);
+        draw_fill(c, x + 2 * s - o, y - s - o, 7 * s + 2 * o, 2 * s + 2 * o, col);
+        draw_fill(c, x - s - o, y - 9 * s - o, 2 * s + 2 * o, 7 * s + 2 * o, col);
+        draw_fill(c, x - s - o, y + 2 * s - o, 2 * s + 2 * o, 7 * s + 2 * o, col);
+    }
+}
+
 void gui_render(vanta_state_t *st, const canvas_t *c) {
-    const int s = c->scale, cw = char_w(c), row = 13 * s, head = 15 * s;
-    const int w = 130 * s, gap = 10 * s;
+    const int s = c->scale, cw = char_w(c), row = UI_ROW * s, head = UI_HEAD * s;
+    const int w = UI_COL_W * s, gap = UI_GAP * s;
+    atomic_store(&st->ui_w, c->width / s);
+    atomic_store(&st->ui_h, c->height / s);
     const uint32_t accent = theme_accent(st);
-    int x = (c->width - 6 * w - 5 * gap) / 2;
-    const int top = c->height / 12;
+    int x = (c->width / s - UI_TOTAL_W) / 2 * s;
+    const int top = c->height / s / 12 * s;
 
     for (int col = 0; col < 6; col++, x += w + gap) {
         int y = top;
@@ -51,7 +66,7 @@ void gui_render(vanta_state_t *st, const canvas_t *c) {
                         draw_fill(c, x + 2 * s, y + row - 3 * s, len, 2 * s, accent);
                     draw_text(c, x + w - 5 * s - (int)strlen(v) * cw, y + 3 * s, v, fg);
                 }
-                if (id == st->cursor)
+                if (id == st->cursor && st->hover)
                     draw_frame(c, x, y - s / 2, w, row, COL_EDGE);
                 y += row;
             }
@@ -60,15 +75,19 @@ void gui_render(vanta_state_t *st, const canvas_t *c) {
     }
 
     char line[128];
-    snprintf(line, sizeof(line), "%s: %s", g_modules[st->cursor].name,
+    if (!st->hover)
+        snprintf(line, sizeof(line), "Point the crosshair at a feature");
+    else
+        snprintf(line, sizeof(line), "%s: %s", g_modules[st->cursor].name,
              module_available(st, st->cursor) ? g_modules[st->cursor].desc
                                               : "locked, needs data for your game version");
-    const char *help = "D-Pad move   X toggle   L1/R1 change value   R3 close";
+    const char *help = "Stick: aim   X or R2: click   hold on a slider to drag   R3: close";
     int hx = (c->width - 6 * w - 5 * gap) / 2, hy = c->height - 34 * s;
     int hw = 6 * w + 5 * gap;
     draw_fill(c, hx, hy, hw, 26 * s, COL_HEAD);
     draw_text(c, hx + 4 * s, hy + 4 * s, line, COL_TEXT);
     draw_text(c, hx + 4 * s, hy + 15 * s, help, COL_LOCKED);
+    crosshair(c, (int)(st->ptr_x * (float)s), (int)(st->ptr_y * (float)s));
 }
 
 void hud_render(vanta_state_t *st, const canvas_t *c) {

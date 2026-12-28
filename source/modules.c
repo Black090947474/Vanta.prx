@@ -11,6 +11,10 @@
 #define PAD_L1    0x0400u
 #define PAD_R1    0x0800u
 #define PAD_CROSS 0x4000u
+#define PAD_R2    0x0200u
+#define PAD_CLICK (PAD_CROSS | PAD_R2)
+#define PTR_SPEED 520.0f    /* UI units per second at full tilt */
+#define DEAD_ZONE 0.16f
 #define PAD_REPEATS (PAD_UP | PAD_DOWN | PAD_LEFT | PAD_RIGHT | PAD_L1 | PAD_R1)
 
 const char *const g_panel_names[PANEL_COUNT] = {
@@ -133,6 +137,9 @@ void modules_defaults(vanta_state_t *st) {
     for (int i = 0; i < M_COUNT; i++)
         st->value[i] = g_modules[i].def;
     st->cursor = M_AUTOCLICK;
+    st->drag = -1;
+    atomic_store(&st->ui_w, 960);
+    atomic_store(&st->ui_h, 540);
 }
 
 int panel_visible(const vanta_state_t *st, int panel) {
@@ -277,7 +284,109 @@ static void activate(vanta_state_t *st, int id, uint64_t now) {
     }
 }
 
-void menu_update(vanta_state_t *st, uint32_t buttons, uint64_t now) {
+/* ---- Geometry -------------------------------------------------------- */
+
+/* Top-left corner of a module row, 0 when its panel is hidden. */
+int menu_row_pos(const vanta_state_t *st, int id, ui_pos_t *out) {
+    int x = (atomic_load(&st->ui_w) - UI_TOTAL_W) / 2;
+    for (int col = 0; col < 6; col++, x += UI_COL_W + UI_GAP) {
+        int y = atomic_load(&st->ui_h) / 12;
+        for (int k = 0; k < 3 && g_layout[col][k] >= 0; k++) {
+            int panel = g_layout[col][k];
+            if (!panel_visible(st, panel))
+                continue;
+            y += UI_HEAD;
+            for (int i = 0; i < M_COUNT; i++) {
+                if (g_modules[i].panel != panel)
+                    continue;
+                if (i == id) {
+                    *out = (ui_pos_t){ x, y };
+                    return 1;
+                }
+                y += UI_ROW;
+            }
+            y += UI_GAP;
+        }
+    }
+    return 0;
+}
+
+int menu_hit(const vanta_state_t *st, float x, float y) {
+    for (int id = 0; id < M_COUNT; id++) {
+        ui_pos_t p;
+        if (menu_row_pos(st, id, &p) && x >= (float)p.x && x < (float)(p.x + UI_COL_W) &&
+            y >= (float)p.y && y < (float)(p.y + UI_ROW))
+            return id;
+    }
+    return -1;
+}
+
+/* Put the crosshair on the current module. */
+static void pointer_snap(vanta_state_t *st) {
+    ui_pos_t p;
+    if (!menu_row_pos(st, st->cursor, &p)) {
+        st->cursor = M_SHOW_COMBAT;
+        menu_row_pos(st, st->cursor, &p);
+    }
+    st->ptr_x = (float)p.x + UI_COL_W / 2.0f;
+    st->ptr_y = (float)p.y + UI_ROW / 2.0f;
+    st->snap_w = atomic_load(&st->ui_w);
+    st->snap_h = atomic_load(&st->ui_h);
+    st->hover = 1;
+}
+
+static float axis(uint8_t v) {
+    float f = ((float)v - 128.0f) / 127.0f;
+    float m = f < 0 ? -f : f;
+    if (m < DEAD_ZONE)
+        return 0.0f;
+    m = (m - DEAD_ZONE) / (1.0f - DEAD_ZONE);
+    if (m > 1.0f) m = 1.0f;
+    m *= m;                     /* slow near the centre for precise aiming */
+    return f < 0 ? -m : m;
+}
+
+static float bigger(float a, float b) {
+    return (a < 0 ? -a : a) >= (b < 0 ? -b : b) ? a : b;
+}
+
+static float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
+
+/* Either stick moves the crosshair. */
+static void pointer_move(vanta_state_t *st, const pad_input_t *in, uint64_t now) {
+    float dt = (float)(now - st->ptr_time) / 1000000.0f;
+    st->ptr_time = now;
+    if (dt > 0.05f) dt = 0.05f;
+    float dx = bigger(axis(in->lx), axis(in->rx)), dy = bigger(axis(in->ly), axis(in->ry));
+    if (dx == 0.0f && dy == 0.0f)
+        return;
+    st->ptr_x = clampf(st->ptr_x + dx * PTR_SPEED * dt, 0.0f, (float)(atomic_load(&st->ui_w) - 1));
+    st->ptr_y = clampf(st->ptr_y + dy * PTR_SPEED * dt, 0.0f, (float)(atomic_load(&st->ui_h) - 1));
+}
+
+static int is_slider(int id) {
+    return g_modules[id].kind == KIND_INT || g_modules[id].kind == KIND_TENTHS;
+}
+
+static int slider_drag(vanta_state_t *st, int id) {
+    const module_def_t *m = &g_modules[id];
+    ui_pos_t p;
+    if (!menu_row_pos(st, id, &p))
+        return 0;
+    float f = clampf((st->ptr_x - (float)p.x - 2.0f) / (float)(UI_COL_W - 4), 0.0f, 1.0f);
+    int steps = (int)(f * (float)(m->max - m->min) / (float)m->step + 0.5f);
+    int v = m->min + steps * m->step;
+    if (v > m->max) v = m->max;
+    if (v == st->value[id])
+        return 0;
+    st->value[id] = v;
+    return 1;
+}
+
+/* R3 opens and closes. The crosshair selects, X or R2 clicks. D-pad and L1/R1
+ * still work, which is what the notification fallback relies on. */
+void menu_update(vanta_state_t *st, const pad_input_t *in, uint64_t now) {
+    const uint32_t buttons = in->buttons;
     uint32_t pressed = buttons & ~st->prev_buttons, held = buttons & PAD_REPEATS;
     if (held && (held & ~st->prev_buttons)) {
         st->repeat_at = now + 400000;
@@ -289,24 +398,63 @@ void menu_update(vanta_state_t *st, uint32_t buttons, uint64_t now) {
 
     if (pressed & PAD_R3) {
         st->menu_open = !st->menu_open;
+        st->drag = -1;
+        st->ptr_time = now;
+        if (st->menu_open)
+            pointer_snap(st);
         atomic_fetch_add(&st->revision, 1);
         return;
     }
-    if (!st->menu_open || !pressed)
+    if (!st->menu_open)
         return;
 
-    int id = st->cursor, ok = module_available(st, id);
-    const module_def_t *m = &g_modules[id];
-    if (pressed & PAD_UP)         navigate(st, 0, -1);
-    else if (pressed & PAD_DOWN)  navigate(st, 0, 1);
-    else if (pressed & PAD_LEFT)  navigate(st, -1, 0);
-    else if (pressed & PAD_RIGHT) navigate(st, 1, 0);
-    else if (pressed & PAD_CROSS) { if (ok) activate(st, id, now); }
-    else if (pressed & (PAD_L1 | PAD_R1)) {
-        if (ok && (m->kind == KIND_INT || m->kind == KIND_TENTHS)) {
+    int changed = 0;
+    if (st->snap_w != atomic_load(&st->ui_w) || st->snap_h != atomic_load(&st->ui_h))
+        pointer_snap(st);               /* the real screen size became known */
+    pointer_move(st, in, now);
+
+    if (!(buttons & PAD_CLICK))
+        st->drag = -1;
+    if (st->drag >= 0) {
+        if (slider_drag(st, st->drag))
+            atomic_fetch_add(&st->revision, 1);
+        return;
+    }
+
+    if (pressed & (PAD_UP | PAD_DOWN | PAD_LEFT | PAD_RIGHT)) {
+        navigate(st, (pressed & PAD_RIGHT) ? 1 : (pressed & PAD_LEFT) ? -1 : 0,
+                 (pressed & PAD_DOWN) ? 1 : (pressed & PAD_UP) ? -1 : 0);
+        pointer_snap(st);
+        atomic_fetch_add(&st->revision, 1);
+        return;
+    }
+
+    int id = menu_hit(st, st->ptr_x, st->ptr_y);
+    st->hover = id >= 0;
+    if (id < 0)
+        return;
+    if (id != st->cursor) {
+        st->cursor = id;
+        changed = 1;
+    }
+    if (pressed & PAD_CLICK) {
+        changed = 1;
+        if (module_available(st, id)) {
+            if (is_slider(id)) {
+                st->drag = id;
+                slider_drag(st, id);
+            } else {
+                activate(st, id, now);
+            }
+        }
+    } else if (pressed & (PAD_L1 | PAD_R1)) {
+        const module_def_t *m = &g_modules[id];
+        changed = 1;
+        if (module_available(st, id) && is_slider(id)) {
             int v = st->value[id] + ((pressed & PAD_R1) ? m->step : -m->step);
             st->value[id] = v < m->min ? m->min : v > m->max ? m->max : v;
         }
-    } else return;
-    atomic_fetch_add(&st->revision, 1);
+    }
+    if (changed)
+        atomic_fetch_add(&st->revision, 1);
 }

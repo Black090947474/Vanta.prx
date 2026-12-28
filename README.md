@@ -22,8 +22,9 @@ Locked features are grey and cannot be switched on.
 
 ## Controls
 
-R3 opens/closes, D-Pad moves, X toggles, L1/R1 changes a value. The game does
-not see these buttons while the menu is open, and never sees R3.
+R3 opens and closes the menu. Move the crosshair with either stick and click
+with X or R2. Hold the click on a slider to drag it. D-Pad and L1/R1 also work.
+While the menu is open the game only receives OPTIONS; it never sees R3.
 Sprint and Sneak press the default buttons L3 and O.
 
 If the menu cannot be drawn it appears as notifications, with the reason.

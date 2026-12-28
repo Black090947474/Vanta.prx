@@ -8,7 +8,7 @@
 #include "config.h"
 #include "types.h"
 
-#define VANTA_VERSION_TEXT "Vanta 2.0"
+#define VANTA_VERSION_TEXT "Vanta 2.1"
 
 #define MAX_ENTITIES        512
 #define MAX_BLOCK_ENTITIES  256
@@ -85,6 +85,23 @@ typedef struct {
     uint8_t  applied;
 } patch_t;
 
+/* ---- Controller sample ---------------------------------------------- */
+
+typedef struct {
+    uint32_t buttons;
+    uint8_t  lx, ly, rx, ry;    /* 128 = centred */
+} pad_input_t;
+
+/* ---- Menu geometry in UI units (gui.c draws it, modules.c hit-tests it) */
+
+#define UI_COL_W   130
+#define UI_GAP     10
+#define UI_HEAD    15
+#define UI_ROW     13
+#define UI_TOTAL_W (6 * UI_COL_W + 5 * UI_GAP)
+
+typedef struct { int x, y; } ui_pos_t;
+
 /* ---- Drawing target ------------------------------------------------ */
 
 typedef struct {
@@ -125,7 +142,13 @@ typedef struct {
 
     int             value[M_COUNT];
     int             menu_open;
-    int             cursor;          /* module id                         */
+    int             cursor;          /* module id last pointed at         */
+    int             hover;           /* the crosshair is on `cursor`      */
+    int             drag;            /* slider being dragged, or -1       */
+    float           ptr_x, ptr_y;    /* crosshair, in UI units            */
+    uint64_t        ptr_time;
+    atomic_int      ui_w, ui_h;      /* screen size in UI units           */
+    int             snap_w, snap_h;  /* size the crosshair was placed for */
     uint32_t        prev_buttons;
     uint64_t        repeat_at;
     atomic_int      revision;
@@ -180,17 +203,19 @@ int      module_active(const vanta_state_t *st, int id);  /* available and on */
 int      panel_visible(const vanta_state_t *st, int panel);
 void     module_format(const vanta_state_t *st, int id, char *out, size_t size);
 void     menu_text(vanta_state_t *st, char *out, size_t size);
-void     menu_update(vanta_state_t *st, uint32_t buttons, uint64_t now_us);
+void     menu_update(vanta_state_t *st, const pad_input_t *in, uint64_t now_us);
+int      menu_row_pos(const vanta_state_t *st, int id, ui_pos_t *out);
+int      menu_hit(const vanta_state_t *st, float x, float y);
 uint32_t theme_accent(const vanta_state_t *st);
 extern const int8_t g_layout[6][3];                        /* panels per column */
 
 /* pad.c */
 typedef struct {
     uint32_t clear, set;
-    int      zero_r2, zero_l2, full_r2;
+    int      zero_r2, zero_l2, full_r2, center_sticks;
 } pad_verdict_t;
 int           autoclick_phase(int held, int cps, uint64_t now_us, uint64_t *start_us);
-pad_verdict_t pad_evaluate(vanta_state_t *st, uint32_t raw, uint8_t left_y, uint64_t now_us);
+pad_verdict_t pad_evaluate(vanta_state_t *st, const pad_input_t *in, uint64_t now_us);
 int           import_find(uint64_t base, uint64_t size, uint64_t target,
                           uint64_t **slots, int count, int max);
 

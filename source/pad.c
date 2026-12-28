@@ -7,7 +7,7 @@
 #define BTN_R2    0x0200u
 #define BTN_O     0x2000u
 #define BTN_X     0x4000u
-#define MENU_MASK (BTN_X | 0x00F0u | 0x0C00u)   /* X, D-pad, L1, R1 */
+#define MENU_MASK 0xFFF7u   /* everything except OPTIONS */
 
 /* Square wave while held: 1 when the trigger should read as pressed. */
 int autoclick_phase(int held, int cps, uint64_t now_us, uint64_t *start_us) {
@@ -23,13 +23,15 @@ int autoclick_phase(int held, int cps, uint64_t now_us, uint64_t *start_us) {
     return (now_us - *start_us) % period < period / 2;
 }
 
-pad_verdict_t pad_evaluate(vanta_state_t *st, uint32_t raw, uint8_t left_y, uint64_t now) {
-    pad_verdict_t v = { BTN_R3, 0, 0, 0, 0 };       /* R3 belongs to the menu */
+pad_verdict_t pad_evaluate(vanta_state_t *st, const pad_input_t *in, uint64_t now) {
+    const uint32_t raw = in->buttons;
+    pad_verdict_t v = { BTN_R3, 0, 0, 0, 0, 0 };       /* R3 belongs to the menu */
 
-    menu_update(st, raw, now);
+    menu_update(st, in, now);
     atomic_store(&st->raw_buttons, raw);
     if (st->menu_open) {
         v.clear |= MENU_MASK;
+        v.zero_r2 = v.zero_l2 = v.center_sticks = 1;
         st->click_r2_start = st->click_l2_start = 0;
         return v;
     }
@@ -52,7 +54,7 @@ pad_verdict_t pad_evaluate(vanta_state_t *st, uint32_t raw, uint8_t left_y, uint
     }
     if (module_active(st, M_CRITICALS) && (r2 || aura))
         v.set |= BTN_X;
-    if (module_active(st, M_SPRINT) && left_y < 48)
+    if (module_active(st, M_SPRINT) && in->ly < 48)
         v.set |= BTN_L3;
     if (module_active(st, M_SNEAK))
         v.set |= BTN_O;
