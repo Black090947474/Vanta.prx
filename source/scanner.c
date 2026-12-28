@@ -100,3 +100,17 @@ uint64_t aob_scan(uint64_t base, uint64_t size, const char* pattern) {
 
     return 0;  /* not found */
 }
+
+int mem_contains(const void *mem, size_t size, const char *text) {
+    const char *p = mem, *end = p + size;
+    size_t len = strlen(text);
+    while (len && (size_t)(end - p) >= len) {
+        p = memchr(p, text[0], (size_t)(end - p) - len + 1);
+        if (!p)
+            return 0;
+        if (!memcmp(p, text, len))
+            return 1;
+        p++;
+    }
+    return 0;
+}

@@ -30,7 +30,7 @@
 attr_public const char *g_pluginName    = "Vanta";
 attr_public const char *g_pluginDesc    = "Minecraft Bedrock menu";
 attr_public const char *g_pluginAuth    = "Black090947474";
-attr_public uint32_t    g_pluginVersion = 0x00000220; /* 2.20 */
+attr_public uint32_t    g_pluginVersion = 0x00000230; /* 2.30 */
 
 vanta_state_t g_vanta;
 
@@ -476,6 +476,21 @@ static void game_tick(vanta_state_t *st) {
     patches_sync(st, 0);
 }
 
+/* Recognise the game by its own strings, so any title ID works and the plugin
+ * can sit under [default] without touching other games. */
+static int is_minecraft(void) {
+    static const char *const marks[] = { "minecraft:", "com.mojang", "Mojang" };
+    for (int i = 0; i < g_segment_count; i++) {
+        uint64_t a = (uint64_t)g_segments[i].address;
+        if (!is_cpu_readable(a, g_segments[i].size))
+            continue;
+        for (size_t m = 0; m < sizeof(marks) / sizeof(marks[0]); m++)
+            if (mem_contains((const void *)a, g_segments[i].size, marks[m]))
+                return 1;
+    }
+    return 0;
+}
+
 static void *vanta_thread(void *unused) {
     (void)unused;
     vanta_state_t *st = &g_vanta;
@@ -487,6 +502,8 @@ static void *vanta_thread(void *unused) {
     /* Late on purpose: by now the eboot is mapped and its imports are bound. */
     if (!resolve_module(st) || !game_init(st))
         st->module.base = 0;
+    if (st->module.base && !is_minecraft())
+        return NULL; /* another game: nothing hooked, nothing shown */
     klog("[Vanta] eboot base=0x%lx size=0x%lx\n",
          (unsigned long)st->module.base, (unsigned long)st->module.size);
 

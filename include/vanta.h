@@ -8,7 +8,7 @@
 #include "config.h"
 #include "types.h"
 
-#define VANTA_VERSION_TEXT "Vanta 2.2"
+#define VANTA_VERSION_TEXT "Vanta 2.3"
 
 #define MAX_ENTITIES        512
 #define MAX_BLOCK_ENTITIES  256
@@ -170,6 +170,7 @@ extern vanta_state_t g_vanta;
 
 /* scanner.c */
 uint64_t aob_scan(uint64_t base, uint64_t size, const char *pattern);
+int      mem_contains(const void *mem, size_t size, const char *text);
 
 /* main.c (platform) */
 int make_writable(uint64_t addr, uint64_t size);   /* data: RW    */

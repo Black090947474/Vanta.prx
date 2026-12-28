@@ -35,9 +35,12 @@ If the menu cannot be drawn it appears as notifications, with the reason.
 Copy `release/Vanta.prx` to `/data/GoldHEN/plugins/` and add to `/data/GoldHEN/plugins.ini`:
 
 ```ini
-[CUSAxxxxx]
+[default]
 /data/GoldHEN/plugins/Vanta.prx
 ```
+
+This works for every title ID: the plugin looks for Minecraft's own strings in the
+running game and stays inactive in everything else.
 
 ## /data/GoldHEN/vanta.ini (optional)
 
