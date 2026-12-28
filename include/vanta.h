@@ -8,7 +8,7 @@
 #include "config.h"
 #include "types.h"
 
-#define VANTA_VERSION_TEXT "Vanta 2.3"
+#define VANTA_VERSION_TEXT "Vanta 2.4"
 
 #define MAX_ENTITIES        512
 #define MAX_BLOCK_ENTITIES  256
@@ -102,6 +102,8 @@ typedef struct {
 
 typedef struct { int x, y; } ui_pos_t;
 
+#define NO_TILE 0xFFFFFFFFu
+
 /* ---- Drawing target ------------------------------------------------ */
 
 typedef struct {
@@ -115,13 +117,11 @@ typedef struct {
     int             scale;       /* font / UI scale                       */
 } canvas_t;
 
-typedef struct { uint32_t accent; } theme_t;
-
 /* ---- Overlay state (overlay.c) ------------------------------------- */
 
 typedef enum {
     OVL_NO_HOOK, OVL_SEARCHING, OVL_ACTIVE, OVL_NO_FLIP_PACKET, OVL_NO_TARGET,
-    OVL_NO_ACCESS, OVL_SUBMIT_FAILED, OVL_TIMEOUT
+    OVL_NO_ACCESS, OVL_SUBMIT_FAILED, OVL_TIMEOUT, OVL_NO_DRIVER, OVL_NO_MEMORY
 } overlay_status_t;
 
 /* ---- Global state --------------------------------------------------- */
@@ -147,7 +147,9 @@ typedef struct {
     int             drag;            /* slider being dragged, or -1       */
     float           ptr_x, ptr_y;    /* crosshair, in UI units            */
     uint64_t        ptr_time;
+    uint64_t        opened_us;       /* when the menu was opened          */
     atomic_int      ui_w, ui_h;      /* screen size in UI units           */
+    int             text_only;       /* menu is shown as notifications    */
     int             snap_w, snap_h;  /* size the crosshair was placed for */
     uint32_t        prev_buttons;
     uint64_t        repeat_at;
@@ -175,7 +177,8 @@ int      mem_contains(const void *mem, size_t size, const char *text);
 /* main.c (platform) */
 int make_writable(uint64_t addr, uint64_t size);   /* data: RW    */
 int make_code_writable(uint64_t addr, uint64_t size);
-int make_cpu_accessible(uint64_t addr, uint64_t size); /* adds CPU RW, verified */
+/* Adds CPU read/write where missing. Returns how many bytes from addr are usable. */
+uint64_t make_cpu_accessible(uint64_t addr, uint64_t size);
 int is_cpu_readable(uint64_t addr, uint64_t size);
 
 /* game.c */
@@ -250,6 +253,13 @@ typedef struct {
     void          *gpu_mem;      /* CPU+GPU visible, OVERLAY_MEM bytes     */
 } overlay_env_t;
 #define OVERLAY_MEM 0x4000
+
+/* What the game told libSceVideoOut about a display buffer */
+typedef struct { uint32_t format, tiling, width, height, pitch; } display_attr_t;
+void    overlay_register(int start, void *const *addrs, int num, const display_attr_t *attr);
+/* For flips that carry no command buffers: draw now, the caller flips after. */
+void    overlay_present(vanta_state_t *st, uint32_t index);
+void    overlay_codes(char *out, size_t size);
 void    overlay_init(const overlay_env_t *env);
 int     overlay_wanted(const vanta_state_t *st);
 int32_t overlay_flip(vanta_state_t *st, int use_wl, uint32_t wl, uint32_t count,

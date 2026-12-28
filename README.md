@@ -10,7 +10,8 @@ Prebuilt binary: `release/Vanta.prx`.
 ## Status
 
 Confirmed on a console (2.x): the plugin loads, R3 and the notification menu work.
-The drawn menu did not appear there yet; `/data/GoldHEN/vanta.log` records why.
+The drawn menu did not appear there before 2.4; 2.4 reworks it and has only been
+tested against a simulated console so far.
 
 | Group | State |
 |---|---|
@@ -28,7 +29,8 @@ with X or R2. Hold the click on a slider to drag it. D-Pad and L1/R1 also work.
 While the menu is open the game only receives OPTIONS; it never sees R3.
 Sprint and Sneak press the default buttons L3 and O.
 
-If the menu cannot be drawn it appears as notifications, with the reason.
+If the menu cannot be drawn it appears as notifications. They show the reason and a
+short code, and `/data/GoldHEN/vanta.log` has the details.
 
 ## Install
 
@@ -59,11 +61,11 @@ unless its expected bytes are found in the running game.
 
 ## How drawing works
 
-While something is on screen, the flip call is split: the game's commands are
-submitted with a fence, the plugin draws into the finished frame, then the
-game's own flip packet is submitted. This costs some frame rate. With nothing to
-draw, the call is forwarded unchanged. If the GPU does not answer within 250 ms,
-drawing stays off until the game is restarted.
+The display buffers are read from the game's own registration at boot, or from its
+render commands when that was missed. While something is on screen, the plugin waits
+for the GPU to finish the frame, draws into it, then lets the game show it. This
+costs some frame rate. With nothing to draw, calls are forwarded unchanged. After
+three GPU waits of 250 ms without an answer, drawing stays off until a restart.
 
 References: shadPS4 and PS4-Ambilight (display tiling, flip packet), libpsrender (idea
 of finding the render target in the command stream). No code was copied from them.

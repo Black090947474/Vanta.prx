@@ -14,6 +14,7 @@
 #include <orbis/libkernel.h>
 #include <orbis/Pad.h>
 #include <orbis/UserService.h>
+#include <orbis/VideoOut.h>
 
 #include <Common.h> /* GoldHEN_Plugins_SDK */
 
@@ -30,7 +31,7 @@
 attr_public const char *g_pluginName    = "Vanta";
 attr_public const char *g_pluginDesc    = "Minecraft Bedrock menu";
 attr_public const char *g_pluginAuth    = "Black090947474";
-attr_public uint32_t    g_pluginVersion = 0x00000230; /* 2.30 */
+attr_public uint32_t    g_pluginVersion = 0x00000240; /* 2.40 */
 
 vanta_state_t g_vanta;
 
@@ -65,7 +66,7 @@ static int region_has(uint64_t addr, uint64_t size, int prot) {
     uint64_t end = addr + size;
     if (!addr || end < addr)
         return 0;
-    for (int i = 0; i < 64 && addr < end; i++) {
+    for (int i = 0; i < 4096 && addr < end; i++) {
         OrbisKernelVirtualQueryInfo q;
         memset(&q, 0, sizeof(q));
         if (sceKernelVirtualQuery((void *)addr, 0, &q, sizeof(q)) != 0 ||
@@ -78,23 +79,25 @@ static int region_has(uint64_t addr, uint64_t size, int prot) {
 
 int is_cpu_readable(uint64_t addr, uint64_t size) { return region_has(addr, size, 1); }
 
-int make_cpu_accessible(uint64_t addr, uint64_t size) {
-    if (region_has(addr, size, 3))
-        return 1;
-    uint64_t end = addr + size;
-    for (uint64_t a = addr; a < end;) {
+uint64_t make_cpu_accessible(uint64_t addr, uint64_t size) {
+    uint64_t end = addr + size, a = addr;
+    for (int i = 0; i < 4096 && a < end; i++) {
         OrbisKernelVirtualQueryInfo q;
         memset(&q, 0, sizeof(q));
         if (sceKernelVirtualQuery((void *)a, 0, &q, sizeof(q)) != 0 ||
             (uint64_t)q.start_addr > a || (uint64_t)q.end_addr <= a)
-            return 0;
+            break;
         uint64_t stop = (uint64_t)q.end_addr < end ? (uint64_t)q.end_addr : end;
-        uint64_t lo = a & ~0x3FFFull, hi = (stop + 0x3FFF) & ~0x3FFFull;
-        if (sceKernelMprotect((void *)lo, hi - lo, q.prot | 3) != 0)
-            return 0;
+        if ((q.prot & 3) != 3) {
+            uint64_t lo = a & ~0x3FFFull, hi = (stop + 0x3FFF) & ~0x3FFFull;
+            /* Query again afterwards: a call that returns 0 is no proof. */
+            if (sceKernelMprotect((void *)lo, hi - lo, q.prot | 3) != 0 ||
+                !region_has(a, stop - a, 3))
+                break;
+        }
         a = stop;
     }
-    return region_has(addr, size, 3); /* a call that returns 0 is no proof */
+    return a - addr;
 }
 
 /* ---- Main module -------------------------------------------------- */
@@ -102,7 +105,7 @@ int make_cpu_accessible(uint64_t addr, uint64_t size) {
 static OrbisKernelModuleSegmentInfo g_segments[4];
 static int g_segment_count;
 
-static int resolve_module(vanta_state_t *st) {
+static int resolve_module(vanta_state_t *st, int allow_fallback) {
     OrbisKernelModule handles[256];
     size_t count = 0;
     if (sceKernelGetModuleList(handles, 256, &count) != 0 || count == 0)
@@ -110,9 +113,9 @@ static int resolve_module(vanta_state_t *st) {
     if (count > 256)
         count = 256;
 
-    /* Pass 0 wants a module called eboot*, pass 1 takes the first list entry
-     * (assumed to be the main executable; the log line shows its name). */
-    for (size_t n = 0; n <= count; n++) {
+    /* Look for a module called eboot*. The optional last round takes the first
+     * list entry, assumed to be the main executable. */
+    for (size_t n = 0; n < count + (allow_fallback ? 1 : 0); n++) {
         int fallback = (n == count);
         size_t i = fallback ? 0 : n;
         OrbisKernelModuleInfo info;
@@ -158,7 +161,11 @@ typedef struct {
     int         count;
 } import_t;
 
-enum { IMP_PAD_READ, IMP_PAD_STATE, IMP_FLIP, IMP_FLIP_WL, IMP_SUBMIT, IMP_SUBMIT_WL, IMP_VO_FLIP, IMP_COUNT };
+enum {
+    IMP_REGISTER, IMP_PAD_READ, IMP_PAD_STATE, IMP_PAD_READ_EXT, IMP_PAD_STATE_EXT,
+    IMP_FLIP, IMP_FLIP_WL, IMP_REQ_FLIP, IMP_REQ_FLIP_WL, IMP_SUBMIT, IMP_SUBMIT_WL, IMP_VO_FLIP,
+    IMP_COUNT
+};
 static import_t g_imports[IMP_COUNT];
 
 static atomic_int  g_pad_handle = -1;
@@ -202,21 +209,61 @@ static void pad_filter(int32_t handle, OrbisPadData *data, int32_t n) {
     }
 }
 
-static int32_t pad_read_hook(int32_t handle, OrbisPadData *data, int32_t num) {
-    atomic_fetch_add(&g_in_hook, 1);
-    int32_t ret = scePadRead(handle, data, num);
+/* Every hook counts itself so unloading can wait for it. */
+#define HOOKED(ret_t, expr) do { ret_t ret_ = (expr); atomic_fetch_sub(&g_in_hook, 1); return ret_; } while (0)
+#define ENTER() atomic_fetch_add(&g_in_hook, 1)
+#define ORIGINAL(id, type) ((type)g_imports[id].original)
+
+static int32_t pad_read_common(int id, int32_t handle, OrbisPadData *data, int32_t num) {
+    ENTER();
+    int32_t ret = ORIGINAL(id, pad_read_fn)(handle, data, num);
     pad_filter(handle, data, ret);
-    atomic_fetch_sub(&g_in_hook, 1);
-    return ret;
+    HOOKED(int32_t, ret);
 }
 
-static int32_t pad_state_hook(int32_t handle, OrbisPadData *data) {
-    atomic_fetch_add(&g_in_hook, 1);
-    int32_t ret = scePadReadState(handle, data);
+static int32_t pad_state_common(int id, int32_t handle, OrbisPadData *data) {
+    ENTER();
+    int32_t ret = ORIGINAL(id, pad_state_fn)(handle, data);
     if (ret == 0)
         pad_filter(handle, data, 1);
-    atomic_fetch_sub(&g_in_hook, 1);
-    return ret;
+    HOOKED(int32_t, ret);
+}
+
+static int32_t pad_read_hook(int32_t h, OrbisPadData *d, int32_t n) { return pad_read_common(IMP_PAD_READ, h, d, n); }
+static int32_t pad_read_ext_hook(int32_t h, OrbisPadData *d, int32_t n) { return pad_read_common(IMP_PAD_READ_EXT, h, d, n); }
+static int32_t pad_state_hook(int32_t h, OrbisPadData *d) { return pad_state_common(IMP_PAD_STATE, h, d); }
+static int32_t pad_state_ext_hook(int32_t h, OrbisPadData *d) { return pad_state_common(IMP_PAD_STATE_EXT, h, d); }
+
+typedef int32_t (*register_fn)(int32_t, int32_t, void *const *, int32_t, const OrbisVideoOutBufferAttribute *);
+
+static int32_t register_hook(int32_t handle, int32_t start, void *const *addrs, int32_t num,
+                             const OrbisVideoOutBufferAttribute *attr) {
+    ENTER();
+    int32_t ret = ORIGINAL(IMP_REGISTER, register_fn)(handle, start, addrs, num, attr);
+    if (ret >= 0 && attr) {
+        display_attr_t a = { (uint32_t)attr->format, (uint32_t)attr->tmode, attr->width,
+                             attr->height, attr->pixelPitch };
+        overlay_register(start, addrs, num, &a);
+    }
+    HOOKED(int32_t, ret);
+}
+
+typedef int32_t (*req_flip_fn)(uint32_t *, uint32_t, uint32_t, uint32_t, uint32_t, int64_t);
+typedef int32_t (*req_flip_wl_fn)(uint64_t, uint32_t *, uint32_t, uint32_t, uint32_t, uint32_t, int64_t);
+
+/* These submit nothing but the flip itself: draw first, then forward. */
+static int32_t req_flip_hook(uint32_t *cmd, uint32_t size, uint32_t vo, uint32_t index,
+                             uint32_t mode, int64_t arg) {
+    ENTER();
+    overlay_present(&g_vanta, index);
+    HOOKED(int32_t, ORIGINAL(IMP_REQ_FLIP, req_flip_fn)(cmd, size, vo, index, mode, arg));
+}
+
+static int32_t req_flip_wl_hook(uint64_t wl, uint32_t *cmd, uint32_t size, uint32_t vo,
+                                uint32_t index, uint32_t mode, int64_t arg) {
+    ENTER();
+    overlay_present(&g_vanta, index);
+    HOOKED(int32_t, ORIGINAL(IMP_REQ_FLIP_WL, req_flip_wl_fn)(wl, cmd, size, vo, index, mode, arg));
 }
 
 static int32_t flip_hook(uint32_t count, void **dcb, uint32_t *ds, void **ccb, uint32_t *cs,
@@ -237,7 +284,6 @@ static int32_t flip_wl_hook(uint32_t wl, uint32_t count, void **dcb, uint32_t *d
 
 typedef int32_t (*submit_wl_fn)(uint32_t, uint32_t, void **, uint32_t *, void **, uint32_t *);
 typedef int32_t (*vo_flip_fn)(int32_t, int32_t, uint32_t, int64_t);
-static atomic_uint g_vo_flips;
 
 static int32_t submit_hook(uint32_t count, void **dcb, uint32_t *ds, void **ccb, uint32_t *cs) {
     atomic_fetch_add(&g_in_hook, 1);
@@ -256,35 +302,102 @@ static int32_t submit_wl_hook(uint32_t wl, uint32_t count, void **dcb, uint32_t 
     return ret;
 }
 
-/* Only counted: tells whether this game flips from the CPU instead. */
 static int32_t vo_flip_hook(int32_t handle, int32_t index, uint32_t mode, int64_t arg) {
-    atomic_fetch_add(&g_in_hook, 1);
-    atomic_fetch_add(&g_vo_flips, 1);
-    int32_t ret = ((vo_flip_fn)g_imports[IMP_VO_FLIP].original)(handle, index, mode, arg);
-    atomic_fetch_sub(&g_in_hook, 1);
-    return ret;
+    ENTER();
+    if (index >= 0) /* -1 shows a blank screen */
+        overlay_present(&g_vanta, (uint32_t)index);
+    HOOKED(int32_t, ORIGINAL(IMP_VO_FLIP, vo_flip_fn)(handle, index, mode, arg));
 }
 
-/* Redirect the slots of every resolved import that has none yet. */
-static void imports_install(void) {
+/* Collect the slots holding `target` in a list of segments. */
+static int find_in(const OrbisKernelModuleSegmentInfo *seg, int segs, uint64_t target,
+                   uint64_t **slots) {
+    int found = 0;
+    for (int i = 0; i < segs; i++)
+        if (seg[i].address && seg[i].size && !(seg[i].prot & VM_PROT_EXECUTE) &&
+            is_cpu_readable((uint64_t)seg[i].address, seg[i].size))
+            found = import_find((uint64_t)seg[i].address, seg[i].size, target, slots, found, MAX_SLOTS);
+    return found;
+}
+
+/* The game may keep its engine in a PRX instead of the eboot. */
+static int is_game_module(const OrbisKernelModuleInfo *m) {
+    static const char *const system[] = { "libSce", "libkernel", "libc", "libGoldHEN", "eboot" };
+    for (size_t i = 0; i < sizeof(system) / sizeof(system[0]); i++)
+        if (!strncmp(m->name, system[i], strlen(system[i])))
+            return 0;
+    uint64_t self = (uint64_t)&g_vanta;
+    for (int s = 0; s < 4; s++) {
+        uint64_t a = (uint64_t)m->segmentInfo[s].address;
+        if (self >= a && self < a + m->segmentInfo[s].size)
+            return 0;
+    }
+    return 1;
+}
+
+static int find_slots(uint64_t target, uint64_t **slots, int other_modules) {
+    int found = find_in(g_segments, g_segment_count, target, slots);
+    if (found || !other_modules)
+        return found;
+    OrbisKernelModule handles[256];
+    size_t count = 0;
+    if (sceKernelGetModuleList(handles, 256, &count) != 0)
+        return 0;
+    for (size_t i = 0; i < count && i < 256 && !found; i++) {
+        OrbisKernelModuleInfo info;
+        memset(&info, 0, sizeof(info));
+        info.size = sizeof(info);
+        if (sceKernelGetModuleInfo(handles[i], &info) == 0 && is_game_module(&info))
+            found = find_in(info.segmentInfo, 4, target, slots);
+    }
+    return found;
+}
+
+/* Redirect every import that is resolved but not redirected yet, in one pass
+ * per segment: the game's data can be large. */
+static void redirect_segments(const OrbisKernelModuleSegmentInfo *seg, int segs, int only) {
+    import_t *todo[IMP_COUNT];
+    uint64_t lo = UINT64_MAX, hi = 0;
+    int n = 0;
     for (int k = 0; k < IMP_COUNT; k++) {
         import_t *im = &g_imports[k];
-        if (!im->original || im->count)
+        if (!im->original || im->count || (only >= 0 && k != only))
             continue;
-        int found = 0, kept = 0;
-        for (int i = 0; i < g_segment_count; i++)
-            if (!(g_segments[i].prot & VM_PROT_EXECUTE))
-                found = import_find((uint64_t)g_segments[i].address, g_segments[i].size,
-                                    im->original, im->slots, found, MAX_SLOTS);
-        for (int i = 0; i < found; i++) {
-            if (!make_writable((uint64_t)im->slots[i], 8))
+        todo[n++] = im;
+        if (im->original < lo) lo = im->original;
+        if (im->original > hi) hi = im->original;
+    }
+    for (int i = 0; n && i < segs; i++) {
+        uint64_t a = (uint64_t)seg[i].address, end = a + seg[i].size;
+        if (!a || !seg[i].size || (seg[i].prot & VM_PROT_EXECUTE) || !is_cpu_readable(a, seg[i].size))
+            continue;
+        for (a = (a + 7) & ~7ull; a + 8 <= end; a += 8) {
+            uint64_t v = *(uint64_t *)a;
+            if (v < lo || v > hi)
                 continue;
-            __atomic_store_n(im->slots[i], im->hook, __ATOMIC_SEQ_CST);
-            im->slots[kept++] = im->slots[i];
+            for (int k = 0; k < n; k++) {
+                if (v != todo[k]->original || todo[k]->count >= MAX_SLOTS || !make_writable(a, 8))
+                    continue;
+                todo[k]->slots[todo[k]->count++] = (uint64_t *)a;
+                __atomic_store_n((uint64_t *)a, todo[k]->hook, __ATOMIC_SEQ_CST);
+                break;
+            }
         }
-        im->count = kept;
-        if (kept)
-            klog("[Vanta] %s: %d slot(s)\n", im->name, kept);
+    }
+}
+
+static void redirect_all(void) {
+    redirect_segments(g_segments, g_segment_count, -1);
+    OrbisKernelModule handles[256];
+    size_t count = 0;
+    if (sceKernelGetModuleList(handles, 256, &count) != 0)
+        return;
+    for (size_t i = 0; i < count && i < 256; i++) {
+        OrbisKernelModuleInfo info;
+        memset(&info, 0, sizeof(info));
+        info.size = sizeof(info);
+        if (sceKernelGetModuleInfo(handles[i], &info) == 0 && is_game_module(&info))
+            redirect_segments(info.segmentInfo, 4, -1);
     }
 }
 
@@ -304,56 +417,82 @@ static void imports_remove(void) {
 static void sleep_us(uint32_t us) { sceKernelUsleep(us); }
 static uint64_t now_us(void) { return sceKernelGetProcessTime(); }
 
-/* Memory both the CPU and the GPU can use. Never freed: the GPU may still read it. */
+/* Memory both the CPU and the GPU can use. Never freed: the GPU may still read
+ * it. Games often reserve nearly everything, hence three attempts. */
 static void *gpu_alloc(void) {
     const int prot = 0x33; /* CPU RW + GPU RW */
+    static uint8_t own[OVERLAY_MEM] __attribute__((aligned(0x4000)));
     void *p = NULL;
     off_t phys = 0;
+    if (sceKernelMapNamedFlexibleMemory(&p, OVERLAY_MEM, prot, 0, "vanta") == 0 && p)
+        return p;
     if (sceKernelAllocateDirectMemory(0, (off_t)sceKernelGetDirectMemorySize(), 0x10000, 0x10000,
                                       0 /* write-back onion */, &phys) == 0) {
-        if (sceKernelMapDirectMemory(&p, 0x10000, prot, 0, phys, 0x10000) == 0)
+        p = NULL;
+        if (sceKernelMapDirectMemory(&p, 0x10000, prot, 0, phys, 0x10000) == 0 && p)
             return p;
         sceKernelReleaseDirectMemory(phys, 0x10000);
     }
-    p = NULL;
-    return sceKernelMapNamedFlexibleMemory(&p, 0x10000, prot, 0, "vanta") == 0 ? p : NULL;
+    if (sceKernelMprotect(own, sizeof(own), prot) == 0 && region_has((uint64_t)own, sizeof(own), prot))
+        return own;
+    return NULL;
 }
 
 static char g_gnm_name[64] = "not found";
 
-/* The GPU driver has a separate module on PS4 Pro titles, so look it up by prefix. */
-static int gnm_resolve(void) {
+static uint64_t export_of(int handle, const char *symbol) {
+    void *p = NULL;
+    return sceKernelDlsym(handle, symbol, &p) == 0 ? (uint64_t)p : 0;
+}
+
+/* PS4 Pro titles use another GPU driver module, and both can be loaded at once.
+ * Take the one whose functions the game really imports. */
+static int gnm_resolve(vanta_state_t *st) {
+    static void *mem;
     OrbisKernelModule handles[256];
     size_t count = 0;
+    int seen = 0;
     if (sceKernelGetModuleList(handles, 256, &count) != 0)
         return 0;
     for (size_t i = 0; i < count && i < 256; i++) {
         OrbisKernelModuleInfo info;
+        uint64_t *slots[MAX_SLOTS];
         memset(&info, 0, sizeof(info));
         info.size = sizeof(info);
         if (sceKernelGetModuleInfo(handles[i], &info) != 0 ||
             strncmp(info.name, "libSceGnmDriver", 15) != 0)
             continue;
-        snprintf(g_gnm_name, sizeof(g_gnm_name), "%s", info.name);
-        void *submit_wl = NULL;
-        void *submit = NULL, *flip = NULL, *flip_wl = NULL;
+        seen = 1;
         int h = (int)handles[i];
-        sceKernelDlsym(h, "sceGnmSubmitCommandBuffers", &submit);
-        sceKernelDlsym(h, "sceGnmSubmitAndFlipCommandBuffers", &flip);
-        sceKernelDlsym(h, "sceGnmSubmitAndFlipCommandBuffersForWorkload", &flip_wl);
-        void *mem = submit && flip ? gpu_alloc() : NULL;
-        if (!mem)
+        uint64_t submit = export_of(h, "sceGnmSubmitCommandBuffers");
+        uint64_t f[4] = { export_of(h, "sceGnmSubmitAndFlipCommandBuffers"),
+                          export_of(h, "sceGnmSubmitAndFlipCommandBuffersForWorkload"),
+                          export_of(h, "sceGnmRequestFlipAndSubmitDone"),
+                          export_of(h, "sceGnmRequestFlipAndSubmitDoneForWorkload") };
+        int used = submit && find_slots(submit, slots, 1);
+        for (int k = 0; k < 4 && !used; k++)
+            used = f[k] && find_slots(f[k], slots, 1);
+        if (!used || !submit)
+            continue;
+        if (!mem && !(mem = gpu_alloc())) {
+            atomic_store(&st->overlay_status, OVL_NO_MEMORY);
             return 0;
-        overlay_env_t env = { (gnm_submit_fn)submit, (gnm_flip_fn)flip, (gnm_flip_wl_fn)flip_wl,
+        }
+        memset(mem, 0, OVERLAY_MEM);
+        snprintf(g_gnm_name, sizeof(g_gnm_name), "%s", info.name);
+        overlay_env_t env = { (gnm_submit_fn)submit, (gnm_flip_fn)f[0], (gnm_flip_wl_fn)f[1],
                               sleep_us, now_us, mem };
         overlay_init(&env);
-        g_imports[IMP_FLIP].original = (uint64_t)flip;
-        g_imports[IMP_FLIP_WL].original = (uint64_t)flip_wl;
-        sceKernelDlsym(h, "sceGnmSubmitCommandBuffersForWorkload", &submit_wl);
-        g_imports[IMP_SUBMIT].original = (uint64_t)submit;
-        g_imports[IMP_SUBMIT_WL].original = (uint64_t)submit_wl;
+        g_imports[IMP_FLIP].original = f[0];
+        g_imports[IMP_FLIP_WL].original = f[1];
+        g_imports[IMP_REQ_FLIP].original = f[2];
+        g_imports[IMP_REQ_FLIP_WL].original = f[3];
+        g_imports[IMP_SUBMIT].original = submit;
+        g_imports[IMP_SUBMIT_WL].original = export_of(h, "sceGnmSubmitCommandBuffersForWorkload");
+        atomic_store(&st->overlay_status, OVL_NO_HOOK);
         return 1;
     }
+    atomic_store(&st->overlay_status, seen ? OVL_NO_HOOK : OVL_NO_DRIVER);
     return 0;
 }
 
@@ -364,29 +503,48 @@ static uint64_t find_export(const char *module, const char *symbol) {
         return 0;
     for (size_t i = 0; i < count && i < 256; i++) {
         OrbisKernelModuleInfo info;
-        void *p = NULL;
         memset(&info, 0, sizeof(info));
         info.size = sizeof(info);
-        if (sceKernelGetModuleInfo(handles[i], &info) == 0 && strcmp(info.name, module) == 0 &&
-            sceKernelDlsym((int)handles[i], symbol, &p) == 0)
-            return (uint64_t)p;
+        if (sceKernelGetModuleInfo(handles[i], &info) == 0 && strcmp(info.name, module) == 0)
+            return export_of((int)handles[i], symbol);
     }
     return 0;
 }
 
 static void imports_setup(void) {
-    pad_read_fn  rd = scePadRead;
-    pad_state_fn rs = scePadReadState;
-    g_imports[IMP_PAD_READ]  = (import_t){ .name = "scePadRead", .original = (uint64_t)rd, .hook = (uint64_t)pad_read_hook };
-    g_imports[IMP_PAD_STATE] = (import_t){ .name = "scePadReadState", .original = (uint64_t)rs, .hook = (uint64_t)pad_state_hook };
-    g_imports[IMP_FLIP]      = (import_t){ .name = "GnmFlip", .hook = (uint64_t)flip_hook };
-    g_imports[IMP_FLIP_WL]   = (import_t){ .name = "GnmFlipForWorkload", .hook = (uint64_t)flip_wl_hook };
-    g_imports[IMP_SUBMIT]    = (import_t){ .name = "GnmSubmit", .hook = (uint64_t)submit_hook };
-    g_imports[IMP_SUBMIT_WL] = (import_t){ .name = "GnmSubmitForWorkload", .hook = (uint64_t)submit_wl_hook };
-    g_imports[IMP_VO_FLIP]   = (import_t){ .name = "VideoOutSubmitFlip", .hook = (uint64_t)vo_flip_hook,
-        .original = find_export("libSceVideoOut.sprx", "sceVideoOutSubmitFlip") };
-    if (!gnm_resolve())
-        klog("[Vanta] GPU driver not usable, drawn menu disabled\n");
+    pad_read_fn  rd = scePadRead, rdx = scePadReadExt;
+    pad_state_fn rs = scePadReadState, rsx = scePadReadStateExt;
+#define IMP(id, label, fn, orig) g_imports[id] = (import_t){ .name = label, .hook = (uint64_t)fn, .original = (uint64_t)(orig) }
+    IMP(IMP_REGISTER, "RegisterBuffers", register_hook, 0);
+    IMP(IMP_PAD_READ, "PadRead", pad_read_hook, rd);
+    IMP(IMP_PAD_STATE, "PadReadState", pad_state_hook, rs);
+    IMP(IMP_PAD_READ_EXT, "PadReadExt", pad_read_ext_hook, rdx);
+    IMP(IMP_PAD_STATE_EXT, "PadReadStateExt", pad_state_ext_hook, rsx);
+    IMP(IMP_FLIP, "SubmitAndFlip", flip_hook, 0);
+    IMP(IMP_FLIP_WL, "SubmitAndFlipForWorkload", flip_wl_hook, 0);
+    IMP(IMP_REQ_FLIP, "RequestFlip", req_flip_hook, 0);
+    IMP(IMP_REQ_FLIP_WL, "RequestFlipForWorkload", req_flip_wl_hook, 0);
+    IMP(IMP_SUBMIT, "Submit", submit_hook, 0);
+    IMP(IMP_SUBMIT_WL, "SubmitForWorkload", submit_wl_hook, 0);
+    IMP(IMP_VO_FLIP, "VideoOutSubmitFlip", vo_flip_hook, 0);
+#undef IMP
+}
+
+static int flip_hooked(void) {
+    return g_imports[IMP_FLIP].count + g_imports[IMP_FLIP_WL].count + g_imports[IMP_REQ_FLIP].count +
+           g_imports[IMP_REQ_FLIP_WL].count + g_imports[IMP_VO_FLIP].count;
+}
+
+/* Called about once a second until everything the game uses is redirected. */
+static void imports_install(vanta_state_t *st) {
+    static int driver;
+    if (!driver)
+        driver = gnm_resolve(st);
+    if (driver && !g_imports[IMP_VO_FLIP].original)
+        g_imports[IMP_VO_FLIP].original = find_export("libSceVideoOut.sprx", "sceVideoOutSubmitFlip");
+    redirect_all();
+    if (driver && flip_hooked() && atomic_load(&st->overlay_status) == OVL_NO_HOOK)
+        atomic_store(&st->overlay_status, OVL_SEARCHING);
 }
 
 /* ---- vanta.ini ----------------------------------------------------- */
@@ -409,6 +567,8 @@ static int ini_load(vanta_state_t *st) {
 }
 
 /* ---- Worker thread ------------------------------------------------ */
+
+static int g_early; /* registration was hooked before the game started drawing */
 
 /* /data/GoldHEN/vanta.log: everything needed to see why drawing fails. */
 static void log_write(vanta_state_t *st) {
@@ -434,7 +594,7 @@ static void log_write(vanta_state_t *st) {
     for (int i = 0; i < IMP_COUNT; i++)
         ADD("import %s: resolved=%d slots=%d\n", g_imports[i].name,
             g_imports[i].original != 0, g_imports[i].count);
-    ADD("controller_hook=%d videoout_flips=%u\n", atomic_load(&st->pad_hooked), atomic_load(&g_vo_flips));
+    ADD("controller_hook=%d early_register=%d\n", atomic_load(&st->pad_hooked), g_early);
     ADD("overlay: %s\n", overlay_status_text(atomic_load(&st->overlay_status)));
     if (n < sizeof(text))
         n += overlay_report(text + n, sizeof(text) - n);
@@ -479,31 +639,55 @@ static void game_tick(vanta_state_t *st) {
 /* Recognise the game by its own strings, so any title ID works and the plugin
  * can sit under [default] without touching other games. */
 static int is_minecraft(void) {
+    int readable = 0;
     static const char *const marks[] = { "minecraft:", "com.mojang", "Mojang" };
     for (int i = 0; i < g_segment_count; i++) {
         uint64_t a = (uint64_t)g_segments[i].address;
         if (!is_cpu_readable(a, g_segments[i].size))
             continue;
+        readable = 1;
         for (size_t m = 0; m < sizeof(marks) / sizeof(marks[0]); m++)
             if (mem_contains((const void *)a, g_segments[i].size, marks[m]))
                 return 1;
     }
-    return 0;
+    return !readable; /* cannot tell: better stay active */
 }
 
 static void *vanta_thread(void *unused) {
     (void)unused;
     vanta_state_t *st = &g_vanta;
-    for (int waited = 0; waited < START_DELAY_US && atomic_load(&st->running); waited += 100000)
-        sceKernelUsleep(100000);
+    imports_setup();
+
+    /* While the game boots: catch the display buffer registration, which
+     * happens once. Everything else waits until the game is running. */
+    int known = 0;
+    uint64_t begin = now_us();
+    while (atomic_load(&st->running) && now_us() - begin < START_DELAY_US) {
+        import_t *reg = &g_imports[IMP_REGISTER];
+        if (!known && resolve_module(st, 0)) {
+            if (!is_minecraft())
+                return NULL; /* another game: nothing hooked, nothing shown */
+            known = 1;
+        }
+        if (known && !reg->original)
+            reg->original = find_export("libSceVideoOut.sprx", "sceVideoOutRegisterBuffers");
+        if (known && !reg->count) {
+            redirect_segments(g_segments, g_segment_count, IMP_REGISTER);
+            g_early = reg->count;
+        }
+        sceKernelUsleep(known && reg->count ? 100000 : 10000);
+    }
     if (!atomic_load(&st->running))
         return NULL;
 
-    /* Late on purpose: by now the eboot is mapped and its imports are bound. */
-    if (!resolve_module(st) || !game_init(st))
+    if (!known) {
+        if (!resolve_module(st, 1))
+            st->module.base = 0;
+        else if (!is_minecraft())
+            return NULL;
+    }
+    if (!game_init(st))
         st->module.base = 0;
-    if (st->module.base && !is_minecraft())
-        return NULL; /* another game: nothing hooked, nothing shown */
     klog("[Vanta] eboot base=0x%lx size=0x%lx\n",
          (unsigned long)st->module.base, (unsigned long)st->module.size);
 
@@ -511,7 +695,6 @@ static void *vanta_thread(void *unused) {
     up.priority = ORBIS_KERNEL_PRIO_FIFO_LOWEST;
     sceUserServiceInitialize(&up); /* harmless if the game already did it */
     scePadInit();
-    imports_setup();
 
     int ini = ini_load(st);
     char text[256];
@@ -522,7 +705,7 @@ static void *vanta_thread(void *unused) {
 
     int32_t pad = -1;
     int last_rev = atomic_load(&st->revision), pending = 0;
-    int tries = 0, wait = 0, announced = 0, was_open = 0, log_in = 600;
+    int tries = 0, wait = 0, announced = 0, log_in = 600;
 
     while (atomic_load(&st->running)) {
         if (pad < 0) {
@@ -533,13 +716,10 @@ static void *vanta_thread(void *unused) {
         atomic_store(&g_pad_handle, pad);
 
         /* An import may only be bound once the game has used it: retry. */
-        if (tries < 60 && wait-- <= 0) {
-            imports_install();
-            if (g_imports[IMP_FLIP].count + g_imports[IMP_FLIP_WL].count > 0 &&
-                atomic_load(&st->overlay_status) == OVL_NO_HOOK)
-                atomic_store(&st->overlay_status, OVL_SEARCHING);
+        if (tries < 12 && wait-- <= 0) {
+            imports_install(st);
             tries++;
-            wait = 60;
+            wait = 60 * tries; /* less and less often */
         }
         if (!announced && atomic_load(&st->pad_hooked)) {
             announced = 1;
@@ -557,24 +737,24 @@ static void *vanta_thread(void *unused) {
             }
         }
 
+        /* Text mode until a frame was drawn, and again if drawing stops while open. */
+        uint64_t drawn = atomic_load(&st->last_draw_us);
+        if (!drawn)
+            st->text_only = 1;
+        else if (st->menu_open)
+            st->text_only = now_us() > drawn && now_us() - drawn > 1500000 &&
+                            now_us() - st->opened_us > 1500000;
+
         /* Notifications stand in for the menu while nothing is being drawn. */
         int rev = atomic_load(&st->revision);
         if (rev != last_rev) {
             last_rev = rev;
             pending = NOTIFY_SETTLE;
         } else if (pending > 0 && --pending == 0) {
-            int drawn = now_us() - atomic_load(&st->last_draw_us) < 1000000 &&
-                        atomic_load(&st->last_draw_us) != 0;
-            if (!drawn) {
+            if (st->text_only) {
                 menu_text(st, text, sizeof(text));
                 vanta_notify(text);
-                if (st->menu_open && !was_open) {
-                    snprintf(text, sizeof(text), "Vanta: drawn menu unavailable\n%s",
-                             overlay_status_text(atomic_load(&st->overlay_status)));
-                    vanta_notify(text);
-                }
             }
-            was_open = st->menu_open;
             log_in = 120; /* shortly after every menu change */
         }
 
@@ -597,8 +777,10 @@ static void vanta_shutdown(void) {
         g_thread_started = 0;
     }
     imports_remove();
-    game_patch_reach(&g_vanta, 0);
-    patches_sync(&g_vanta, 1);
+    if (g_vanta.module.base) {
+        game_patch_reach(&g_vanta, 0);
+        patches_sync(&g_vanta, 1);
+    }
 }
 
 attr_public int32_t plugin_load(int32_t argc, const char *argv[]) {
@@ -606,6 +788,7 @@ attr_public int32_t plugin_load(int32_t argc, const char *argv[]) {
     memset(&g_vanta, 0, sizeof(g_vanta));
     g_vanta.offsets = vanta_offsets_default();
     modules_defaults(&g_vanta);
+    g_vanta.text_only = 1;
     atomic_store(&g_vanta.running, 1);
 
     int ret = scePthreadCreate(&g_thread, NULL, vanta_thread, NULL, "vanta");

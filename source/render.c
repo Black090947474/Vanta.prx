@@ -20,10 +20,11 @@ static inline uint32_t micro(uint32_t x, uint32_t y) {
 }
 
 static inline void put(const canvas_t *c, int x, int y, uint32_t v) {
-    if (c->tiles)
-        *(volatile uint32_t *)(c->base + c->tiles[(y >> 3) * c->tiles_per_row + (x >> 3)] +
-                               micro((uint32_t)x, (uint32_t)y) * 4) = v;
-    else
+    if (c->tiles) {
+        uint32_t tile = c->tiles[(y >> 3) * c->tiles_per_row + (x >> 3)];
+        if (tile != NO_TILE)
+            *(volatile uint32_t *)(c->base + tile + micro((uint32_t)x, (uint32_t)y) * 4) = v;
+    } else
         ((volatile uint32_t *)c->base)[(uint32_t)y * c->pitch + (uint32_t)x] = v;
 }
 

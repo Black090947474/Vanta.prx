@@ -227,8 +227,11 @@ void menu_text(vanta_state_t *st, char *out, size_t size) {
     char v[16];
     int id = st->cursor, ok = module_available(st, id);
     module_format(st, id, v, sizeof(v));
-    snprintf(out, size, "%s > %s: %s\n%s", g_panel_names[g_modules[id].panel], g_modules[id].name,
-             ok ? v : "LOCKED", ok ? g_modules[id].desc : "needs data for your game version");
+    char codes[64];
+    overlay_codes(codes, sizeof(codes));
+    snprintf(out, size, "%s > %s: %s\nPanel off: %s\n%s", g_panel_names[g_modules[id].panel],
+             g_modules[id].name, ok ? v : "LOCKED",
+             overlay_status_text(atomic_load(&st->overlay_status)), codes);
 }
 
 /* ---- Navigation ---------------------------------------------------- */
@@ -258,16 +261,29 @@ static void navigate(vanta_state_t *st, int dx, int dy) {
         return;
     }
     if (dy) {
-        st->cursor = list[(pos + dy + n) % n];
+        /* As notifications, stepping through locked entries is only noise. */
+        for (int i = 0; i < n; i++) {
+            pos = (pos + dy + n) % n;
+            if (!st->text_only || module_available(st, list[pos]))
+                break;
+        }
+        st->cursor = list[pos];
         return;
     }
     for (int i = 0; i < 6; i++) {
         col = (col + dx + 6) % 6;
         n = column_items(st, col, list);
-        if (n) {
+        if (!n)
+            continue;
+        if (!st->text_only) {
             st->cursor = list[pos < n ? pos : n - 1];
             return;
         }
+        for (int k = 0; k < n; k++)
+            if (module_available(st, list[k])) {
+                st->cursor = list[k];
+                return;
+            }
     }
 }
 
@@ -399,7 +415,7 @@ void menu_update(vanta_state_t *st, const pad_input_t *in, uint64_t now) {
     if (pressed & PAD_R3) {
         st->menu_open = !st->menu_open;
         st->drag = -1;
-        st->ptr_time = now;
+        st->ptr_time = st->opened_us = now;
         if (st->menu_open)
             pointer_snap(st);
         atomic_fetch_add(&st->revision, 1);
@@ -411,7 +427,10 @@ void menu_update(vanta_state_t *st, const pad_input_t *in, uint64_t now) {
     int changed = 0;
     if (st->snap_w != atomic_load(&st->ui_w) || st->snap_h != atomic_load(&st->ui_h))
         pointer_snap(st);               /* the real screen size became known */
-    pointer_move(st, in, now);
+    if (!st->text_only)                 /* an invisible crosshair would only confuse */
+        pointer_move(st, in, now);
+    else
+        st->ptr_time = now;
 
     if (!(buttons & PAD_CLICK))
         st->drag = -1;
@@ -429,7 +448,7 @@ void menu_update(vanta_state_t *st, const pad_input_t *in, uint64_t now) {
         return;
     }
 
-    int id = menu_hit(st, st->ptr_x, st->ptr_y);
+    int id = st->text_only ? st->cursor : menu_hit(st, st->ptr_x, st->ptr_y);
     st->hover = id >= 0;
     if (id < 0)
         return;
@@ -441,8 +460,10 @@ void menu_update(vanta_state_t *st, const pad_input_t *in, uint64_t now) {
         changed = 1;
         if (module_available(st, id)) {
             if (is_slider(id)) {
-                st->drag = id;
-                slider_drag(st, id);
+                if (!st->text_only) {
+                    st->drag = id;
+                    slider_drag(st, id);
+                }
             } else {
                 activate(st, id, now);
             }
