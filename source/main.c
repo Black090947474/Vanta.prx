@@ -30,7 +30,7 @@
 attr_public const char *g_pluginName    = "Vanta";
 attr_public const char *g_pluginDesc    = "Minecraft Bedrock menu";
 attr_public const char *g_pluginAuth    = "Black090947474";
-attr_public uint32_t    g_pluginVersion = 0x00000210; /* 2.10 */
+attr_public uint32_t    g_pluginVersion = 0x00000220; /* 2.20 */
 
 vanta_state_t g_vanta;
 
@@ -158,7 +158,7 @@ typedef struct {
     int         count;
 } import_t;
 
-enum { IMP_PAD_READ, IMP_PAD_STATE, IMP_FLIP, IMP_FLIP_WL, IMP_COUNT };
+enum { IMP_PAD_READ, IMP_PAD_STATE, IMP_FLIP, IMP_FLIP_WL, IMP_SUBMIT, IMP_SUBMIT_WL, IMP_VO_FLIP, IMP_COUNT };
 static import_t g_imports[IMP_COUNT];
 
 static atomic_int  g_pad_handle = -1;
@@ -235,6 +235,36 @@ static int32_t flip_wl_hook(uint32_t wl, uint32_t count, void **dcb, uint32_t *d
     return ret;
 }
 
+typedef int32_t (*submit_wl_fn)(uint32_t, uint32_t, void **, uint32_t *, void **, uint32_t *);
+typedef int32_t (*vo_flip_fn)(int32_t, int32_t, uint32_t, int64_t);
+static atomic_uint g_vo_flips;
+
+static int32_t submit_hook(uint32_t count, void **dcb, uint32_t *ds, void **ccb, uint32_t *cs) {
+    atomic_fetch_add(&g_in_hook, 1);
+    overlay_note_submit(&g_vanta, count, dcb, ds);
+    int32_t ret = ((gnm_submit_fn)g_imports[IMP_SUBMIT].original)(count, dcb, ds, ccb, cs);
+    atomic_fetch_sub(&g_in_hook, 1);
+    return ret;
+}
+
+static int32_t submit_wl_hook(uint32_t wl, uint32_t count, void **dcb, uint32_t *ds,
+                              void **ccb, uint32_t *cs) {
+    atomic_fetch_add(&g_in_hook, 1);
+    overlay_note_submit(&g_vanta, count, dcb, ds);
+    int32_t ret = ((submit_wl_fn)g_imports[IMP_SUBMIT_WL].original)(wl, count, dcb, ds, ccb, cs);
+    atomic_fetch_sub(&g_in_hook, 1);
+    return ret;
+}
+
+/* Only counted: tells whether this game flips from the CPU instead. */
+static int32_t vo_flip_hook(int32_t handle, int32_t index, uint32_t mode, int64_t arg) {
+    atomic_fetch_add(&g_in_hook, 1);
+    atomic_fetch_add(&g_vo_flips, 1);
+    int32_t ret = ((vo_flip_fn)g_imports[IMP_VO_FLIP].original)(handle, index, mode, arg);
+    atomic_fetch_sub(&g_in_hook, 1);
+    return ret;
+}
+
 /* Redirect the slots of every resolved import that has none yet. */
 static void imports_install(void) {
     for (int k = 0; k < IMP_COUNT; k++) {
@@ -289,6 +319,8 @@ static void *gpu_alloc(void) {
     return sceKernelMapNamedFlexibleMemory(&p, 0x10000, prot, 0, "vanta") == 0 ? p : NULL;
 }
 
+static char g_gnm_name[64] = "not found";
+
 /* The GPU driver has a separate module on PS4 Pro titles, so look it up by prefix. */
 static int gnm_resolve(void) {
     OrbisKernelModule handles[256];
@@ -302,6 +334,8 @@ static int gnm_resolve(void) {
         if (sceKernelGetModuleInfo(handles[i], &info) != 0 ||
             strncmp(info.name, "libSceGnmDriver", 15) != 0)
             continue;
+        snprintf(g_gnm_name, sizeof(g_gnm_name), "%s", info.name);
+        void *submit_wl = NULL;
         void *submit = NULL, *flip = NULL, *flip_wl = NULL;
         int h = (int)handles[i];
         sceKernelDlsym(h, "sceGnmSubmitCommandBuffers", &submit);
@@ -315,7 +349,27 @@ static int gnm_resolve(void) {
         overlay_init(&env);
         g_imports[IMP_FLIP].original = (uint64_t)flip;
         g_imports[IMP_FLIP_WL].original = (uint64_t)flip_wl;
+        sceKernelDlsym(h, "sceGnmSubmitCommandBuffersForWorkload", &submit_wl);
+        g_imports[IMP_SUBMIT].original = (uint64_t)submit;
+        g_imports[IMP_SUBMIT_WL].original = (uint64_t)submit_wl;
         return 1;
+    }
+    return 0;
+}
+
+static uint64_t find_export(const char *module, const char *symbol) {
+    OrbisKernelModule handles[256];
+    size_t count = 0;
+    if (sceKernelGetModuleList(handles, 256, &count) != 0)
+        return 0;
+    for (size_t i = 0; i < count && i < 256; i++) {
+        OrbisKernelModuleInfo info;
+        void *p = NULL;
+        memset(&info, 0, sizeof(info));
+        info.size = sizeof(info);
+        if (sceKernelGetModuleInfo(handles[i], &info) == 0 && strcmp(info.name, module) == 0 &&
+            sceKernelDlsym((int)handles[i], symbol, &p) == 0)
+            return (uint64_t)p;
     }
     return 0;
 }
@@ -327,6 +381,10 @@ static void imports_setup(void) {
     g_imports[IMP_PAD_STATE] = (import_t){ .name = "scePadReadState", .original = (uint64_t)rs, .hook = (uint64_t)pad_state_hook };
     g_imports[IMP_FLIP]      = (import_t){ .name = "GnmFlip", .hook = (uint64_t)flip_hook };
     g_imports[IMP_FLIP_WL]   = (import_t){ .name = "GnmFlipForWorkload", .hook = (uint64_t)flip_wl_hook };
+    g_imports[IMP_SUBMIT]    = (import_t){ .name = "GnmSubmit", .hook = (uint64_t)submit_hook };
+    g_imports[IMP_SUBMIT_WL] = (import_t){ .name = "GnmSubmitForWorkload", .hook = (uint64_t)submit_wl_hook };
+    g_imports[IMP_VO_FLIP]   = (import_t){ .name = "VideoOutSubmitFlip", .hook = (uint64_t)vo_flip_hook,
+        .original = find_export("libSceVideoOut.sprx", "sceVideoOutSubmitFlip") };
     if (!gnm_resolve())
         klog("[Vanta] GPU driver not usable, drawn menu disabled\n");
 }
@@ -351,6 +409,44 @@ static int ini_load(vanta_state_t *st) {
 }
 
 /* ---- Worker thread ------------------------------------------------ */
+
+/* /data/GoldHEN/vanta.log: everything needed to see why drawing fails. */
+static void log_write(vanta_state_t *st) {
+    static char text[8192];
+    static struct proc_info proc;
+    static int have_proc;
+    size_t n = 0;
+    if (!have_proc) {
+        memset(&proc, 0, sizeof(proc));
+        have_proc = sys_sdk_proc_info(&proc) == 0 ? 1 : -1;
+    }
+#define ADD(...) do { if (n < sizeof(text)) { int k = snprintf(text + n, sizeof(text) - n, __VA_ARGS__); \
+                      if (k > 0) n += (size_t)k; } } while (0)
+    ADD(VANTA_VERSION_TEXT "\n");
+    if (have_proc > 0)
+        ADD("title=%.16s version=%.6s\n", proc.titleid, proc.version);
+    ADD("eboot size=0x%lx segments=%d\n", (unsigned long)st->module.size, g_segment_count);
+    for (int i = 0; i < g_segment_count; i++)
+        ADD("segment %d: offset=0x%lx size=0x%x prot=%d\n", i,
+            (unsigned long)((uint64_t)g_segments[i].address - st->module.base),
+            g_segments[i].size, g_segments[i].prot);
+    ADD("neo_mode=%d gpu_driver=%s\n", sceKernelIsNeoMode(), g_gnm_name);
+    for (int i = 0; i < IMP_COUNT; i++)
+        ADD("import %s: resolved=%d slots=%d\n", g_imports[i].name,
+            g_imports[i].original != 0, g_imports[i].count);
+    ADD("controller_hook=%d videoout_flips=%u\n", atomic_load(&st->pad_hooked), atomic_load(&g_vo_flips));
+    ADD("overlay: %s\n", overlay_status_text(atomic_load(&st->overlay_status)));
+    if (n < sizeof(text))
+        n += overlay_report(text + n, sizeof(text) - n);
+#undef ADD
+    if (n > sizeof(text) - 1)
+        n = sizeof(text) - 1;
+    int fd = sceKernelOpen("/data/GoldHEN/vanta.log", 0x0001 | 0x0200 | 0x0400, 0777);
+    if (fd < 0)
+        return;
+    sceKernelWrite(fd, text, n);
+    sceKernelClose(fd);
+}
 
 static void game_tick(vanta_state_t *st) {
     if (offset_valid(st->offsets.local_player_ptr)) {
@@ -409,7 +505,7 @@ static void *vanta_thread(void *unused) {
 
     int32_t pad = -1;
     int last_rev = atomic_load(&st->revision), pending = 0;
-    int tries = 0, wait = 0, announced = 0, told_overlay = 0;
+    int tries = 0, wait = 0, announced = 0, was_open = 0, log_in = 600;
 
     while (atomic_load(&st->running)) {
         if (pad < 0) {
@@ -455,14 +551,18 @@ static void *vanta_thread(void *unused) {
             if (!drawn) {
                 menu_text(st, text, sizeof(text));
                 vanta_notify(text);
-                if (st->menu_open && !told_overlay) {
-                    told_overlay = 1;
+                if (st->menu_open && !was_open) {
                     snprintf(text, sizeof(text), "Vanta: drawn menu unavailable\n%s",
                              overlay_status_text(atomic_load(&st->overlay_status)));
                     vanta_notify(text);
                 }
             }
+            was_open = st->menu_open;
+            log_in = 120; /* shortly after every menu change */
         }
+
+        if (log_in > 0 && --log_in == 0)
+            log_write(st);
 
         if (st->module.base)
             game_tick(st);

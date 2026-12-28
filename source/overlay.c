@@ -13,6 +13,7 @@
  * Layout reference: shadPS4 (tiling, flip packet), PS4-Ambilight (base-console
  * tiling confirmed on hardware).
  */
+#include <stdio.h>
 #include <string.h>
 #include "vanta.h"
 
@@ -32,6 +33,47 @@ static uint32_t      s_fence;
 static uint32_t      s_flip_slot;
 static uint64_t      s_ok_base[8];
 static int           s_ok_next;
+
+/* Target found in this frame's earlier submits */
+static canvas_t s_noted;
+static uint64_t s_noted_bytes;
+
+/* Diagnostics, written on the game's submit thread, read loosely by the worker */
+static struct {
+    uint32_t     flips, wanted, submits, max_count, last_dw, last_hdr, last_magic;
+    color_regs_t seen[24];
+    int          seen_count;
+} s_diag;
+
+static void diag_target(const color_regs_t *r) {
+    if (!r->base || !r->info)
+        return;
+    for (int i = 0; i < s_diag.seen_count; i++)
+        if (s_diag.seen[i].base == r->base && s_diag.seen[i].info == r->info &&
+            s_diag.seen[i].attrib == r->attrib && s_diag.seen[i].pitch == r->pitch)
+            return;
+    if (s_diag.seen_count < 24)
+        s_diag.seen[s_diag.seen_count++] = *r;
+}
+
+size_t overlay_report(char *out, size_t size) {
+    size_t n = 0;
+#define ADD(...) do { if (n < size) { int k = snprintf(out + n, size - n, __VA_ARGS__); \
+                      if (k > 0) n += (size_t)k; } } while (0)
+    ADD("flips=%u drawn_frames_wanted=%u submits_without_flip=%u\n",
+        s_diag.flips, s_diag.wanted, s_diag.submits);
+    ADD("flip buffers: max=%u last_dwords=%u header=%08x magic=%08x\n",
+        s_diag.max_count, s_diag.last_dw, s_diag.last_hdr, s_diag.last_magic);
+    for (int i = 0; i < s_diag.seen_count; i++) {
+        const color_regs_t *r = &s_diag.seen[i];
+        uint32_t pitch = ((r->pitch & 0x7FF) + 1) * 8;
+        ADD("target %d: base=%08x00 pitch=%u rows=%u format=%u swap=%u tile=%u info=%08x attrib=%08x\n",
+            i, r->base, pitch, (uint32_t)(((uint64_t)(r->slice & 0x3FFFFF) + 1) * 64 / pitch),
+            (r->info >> 2) & 0x1F, (r->info >> 11) & 3, r->attrib & 0x1F, r->info, r->attrib);
+    }
+#undef ADD
+    return n < size ? n : size - 1;
+}
 
 void overlay_init(const overlay_env_t *env) {
     s_env = *env;
@@ -136,6 +178,8 @@ static void scan_commands(const uint32_t *p, uint32_t dw, color_regs_t rt[8],
                 }
             }
             for (int s = 0; touched && s < 8; s++) {
+                if (touched >> s & 1)
+                    diag_target(&rt[s]);
                 canvas_t c;
                 uint64_t size;
                 if ((touched >> s & 1) && regs_to_canvas(&rt[s], &c, &size)) {
@@ -177,6 +221,17 @@ int overlay_wanted(const vanta_state_t *st) {
            module_active(st, M_BREADCRUMB);
 }
 
+void overlay_note_submit(vanta_state_t *st, uint32_t count, void **dcb, uint32_t *dcb_size) {
+    s_diag.submits++;
+    if (!overlay_wanted(st) || !dcb || !dcb_size)
+        return;
+    color_regs_t rt[8];
+    memset(rt, 0, sizeof(rt));
+    for (uint32_t i = 0; i < count && i < MAX_DCBS; i++)
+        if (dcb[i])
+            scan_commands(dcb[i], dcb_size[i] / 4, rt, &s_noted, &s_noted_bytes, 0);
+}
+
 int32_t overlay_flip(vanta_state_t *st, int use_wl, uint32_t wl, uint32_t count,
                      void **dcb, uint32_t *dcb_size, void **ccb, uint32_t *ccb_size,
                      uint32_t vo, uint32_t index, uint32_t mode, int64_t arg) {
@@ -185,21 +240,30 @@ int32_t overlay_flip(vanta_state_t *st, int use_wl, uint32_t wl, uint32_t count,
 #define PASS(why) do { atomic_store(&st->overlay_status, why); \
                        return FLIP(count, dcb, dcb_size, ccb, ccb_size); } while (0)
 
+    canvas_t canvas = s_noted;      /* fallback: target of an earlier submit */
+    uint64_t bytes = s_noted_bytes;
+    memset(&s_noted, 0, sizeof(s_noted));
+    s_diag.flips++;
     if (!overlay_wanted(st))
         return FLIP(count, dcb, dcb_size, ccb, ccb_size);
+    s_diag.wanted++;
+    if (count > s_diag.max_count)
+        s_diag.max_count = count;
     if (!count || count >= MAX_DCBS || !dcb || !dcb_size)
         PASS(OVL_NO_FLIP_PACKET);
 
     uint32_t *last = dcb[count - 1];
     uint32_t last_dw = dcb_size[count - 1] / 4;
+    s_diag.last_dw = last_dw;
+    if (last && last_dw >= FLIP_PACKET_DW) {
+        s_diag.last_hdr = last[last_dw - FLIP_PACKET_DW];
+        s_diag.last_magic = last[last_dw - FLIP_PACKET_DW + 1];
+    }
     if (!last || last_dw < FLIP_PACKET_DW || last[last_dw - FLIP_PACKET_DW] != FLIP_PACKET_HDR)
         PASS(OVL_NO_FLIP_PACKET);
 
     color_regs_t rt[8];
-    canvas_t canvas;
-    uint64_t bytes = 0;
     memset(rt, 0, sizeof(rt));
-    memset(&canvas, 0, sizeof(canvas));
     for (uint32_t i = 0; i < count; i++)
         if (dcb[i])
             scan_commands(dcb[i], i == count - 1 ? last_dw - FLIP_PACKET_DW : dcb_size[i] / 4,

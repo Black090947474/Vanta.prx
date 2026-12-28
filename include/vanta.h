@@ -8,7 +8,7 @@
 #include "config.h"
 #include "types.h"
 
-#define VANTA_VERSION_TEXT "Vanta 2.1"
+#define VANTA_VERSION_TEXT "Vanta 2.2"
 
 #define MAX_ENTITIES        512
 #define MAX_BLOCK_ENTITIES  256
@@ -256,6 +256,10 @@ int32_t overlay_flip(vanta_state_t *st, int use_wl, uint32_t wl, uint32_t count,
                      uint32_t vo, uint32_t index, uint32_t mode, int64_t arg);
 uint32_t tile_offset(uint32_t x, uint32_t y, uint32_t pitch);
 const char *overlay_status_text(int status);
+/* Command buffers submitted without a flip can hold the display target too. */
+void overlay_note_submit(vanta_state_t *st, uint32_t count, void **dcb, uint32_t *dcb_size);
+/* Human-readable diagnostics, returns the length written. */
+size_t overlay_report(char *out, size_t size);
 
 static inline void snap_lock(vanta_state_t *st) {
     while (atomic_flag_test_and_set_explicit(&st->snap_lock, memory_order_acquire))

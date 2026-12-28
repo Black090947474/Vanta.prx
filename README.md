@@ -9,7 +9,8 @@ Prebuilt binary: `release/Vanta.prx`.
 
 ## Status
 
-Builds with OpenOrbis + GoldHEN SDK. **Not yet tested on a console.**
+Confirmed on a console (2.x): the plugin loads, R3 and the notification menu work.
+The drawn menu did not appear there yet; `/data/GoldHEN/vanta.log` records why.
 
 | Group | State |
 |---|---|
