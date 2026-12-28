@@ -229,9 +229,10 @@ void menu_text(vanta_state_t *st, char *out, size_t size) {
     module_format(st, id, v, sizeof(v));
     char codes[64];
     overlay_codes(codes, sizeof(codes));
-    snprintf(out, size, "%s > %s: %s\nPanel off: %s\n%s", g_panel_names[g_modules[id].panel],
+    snprintf(out, size, "%s > %s: %s\nPanel off: %s\nM%d %s", g_panel_names[g_modules[id].panel],
              g_modules[id].name, ok ? v : "LOCKED",
-             overlay_status_text(atomic_load(&st->overlay_status)), codes);
+             overlay_status_text(atomic_load(&st->overlay_status)),
+             atomic_load(&st->modules_seen), codes);
 }
 
 /* ---- Navigation ---------------------------------------------------- */

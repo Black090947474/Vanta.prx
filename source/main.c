@@ -31,7 +31,7 @@
 attr_public const char *g_pluginName    = "Vanta";
 attr_public const char *g_pluginDesc    = "Minecraft Bedrock menu";
 attr_public const char *g_pluginAuth    = "Black090947474";
-attr_public uint32_t    g_pluginVersion = 0x00000250; /* 2.50 */
+attr_public uint32_t    g_pluginVersion = 0x00000260; /* 2.60 */
 
 vanta_state_t g_vanta;
 
@@ -102,28 +102,27 @@ uint64_t make_cpu_accessible(uint64_t addr, uint64_t size) {
 
 /* ---- Main module -------------------------------------------------- */
 
+/* sceKernelGetModuleList leaves out the system libraries, so every handle is
+ * asked instead. The range is the one PS4-Ambilight scans in real games. */
+#define MAX_HANDLES 512
+
+static int module_info(int handle, OrbisKernelModuleInfo *info) {
+    memset(info, 0, sizeof(*info));
+    info->size = sizeof(*info);
+    return sceKernelGetModuleInfo((OrbisKernelModule)handle, info) == 0;
+}
+
 static OrbisKernelModuleSegmentInfo g_segments[4];
 static int g_segment_count;
 
 static int resolve_module(vanta_state_t *st, int allow_fallback) {
-    OrbisKernelModule handles[256];
-    size_t count = 0;
-    if (sceKernelGetModuleList(handles, sizeof(handles), &count) != 0 || count == 0)
-        return 0;
-    if (count > 256)
-        count = 256;
-
-    /* Look for a module called eboot*. The optional last round takes the first
-     * list entry, assumed to be the main executable. */
-    for (size_t n = 0; n < count + (allow_fallback ? 1 : 0); n++) {
-        int fallback = (n == count);
-        size_t i = fallback ? 0 : n;
+    /* Look for a module called eboot*. The optional second round takes the
+     * first valid handle, assumed to be the main executable. */
+    for (int n = 0; n < MAX_HANDLES * (allow_fallback ? 2 : 1); n++) {
         OrbisKernelModuleInfo info;
-        memset(&info, 0, sizeof(info));
-        info.size = sizeof(info);
-        if (sceKernelGetModuleInfo(handles[i], &info) != 0)
+        if (!module_info(n % MAX_HANDLES, &info))
             continue;
-        if (!fallback && strncmp(info.name, "eboot", 5) != 0)
+        if (n < MAX_HANDLES && strncmp(info.name, "eboot", 5) != 0)
             continue;
 
         uint64_t lo = UINT64_MAX, hi = 0;
@@ -309,6 +308,44 @@ static int32_t vo_flip_hook(int32_t handle, int32_t index, uint32_t mode, int64_
     HOOKED(int32_t, ORIGINAL(IMP_VO_FLIP, vo_flip_fn)(handle, index, mode, arg));
 }
 
+/* The import table can sit between the segments the kernel reports, so the
+ * whole main module is searched, mapping by mapping. */
+#define MAX_REGIONS 64
+static OrbisKernelModuleSegmentInfo g_regions[MAX_REGIONS];
+static int g_region_count;
+
+static void regions_refresh(void) {
+    uint64_t a = g_vanta.module.base, end = a + g_vanta.module.size;
+    int n = 0;
+    for (int i = 0; a && a < end && i < 4096 && n < MAX_REGIONS; i++) {
+        OrbisKernelVirtualQueryInfo q;
+        memset(&q, 0, sizeof(q));
+        if (sceKernelVirtualQuery((void *)a, 0, &q, sizeof(q)) != 0 ||
+            (uint64_t)q.start_addr > a || (uint64_t)q.end_addr <= a) {
+            a = (a & ~0x3FFFull) + 0x4000; /* hole */
+            continue;
+        }
+        uint64_t stop = (uint64_t)q.end_addr < end ? (uint64_t)q.end_addr : end;
+        if ((q.prot & 1) && !(q.prot & VM_PROT_EXECUTE)) {
+            OrbisKernelModuleSegmentInfo *last = n ? &g_regions[n - 1] : NULL;
+            if (last && (uint64_t)last->address + last->size == a &&
+                last->size + (stop - a) <= UINT32_MAX) {
+                last->size += (uint32_t)(stop - a);
+            } else {
+                g_regions[n].address = (void *)a;
+                g_regions[n].size = (uint32_t)(stop - a);
+                g_regions[n++].prot = q.prot;
+            }
+        }
+        a = stop;
+    }
+    if (!n) { /* cannot query: use what the module info said */
+        memcpy(g_regions, g_segments, sizeof(g_segments));
+        n = g_segment_count;
+    }
+    g_region_count = n;
+}
+
 /* Collect the slots holding `target` in a list of segments. */
 static int find_in(const OrbisKernelModuleSegmentInfo *seg, int segs, uint64_t target,
                    uint64_t **slots) {
@@ -336,18 +373,12 @@ static int is_game_module(const OrbisKernelModuleInfo *m) {
 }
 
 static int find_slots(uint64_t target, uint64_t **slots, int other_modules) {
-    int found = find_in(g_segments, g_segment_count, target, slots);
+    int found = find_in(g_regions, g_region_count, target, slots);
     if (found || !other_modules)
         return found;
-    OrbisKernelModule handles[256];
-    size_t count = 0;
-    if (sceKernelGetModuleList(handles, sizeof(handles), &count) != 0)
-        return 0;
-    for (size_t i = 0; i < count && i < 256 && !found; i++) {
+    for (int h = 0; h < MAX_HANDLES && !found; h++) {
         OrbisKernelModuleInfo info;
-        memset(&info, 0, sizeof(info));
-        info.size = sizeof(info);
-        if (sceKernelGetModuleInfo(handles[i], &info) == 0 && is_game_module(&info))
+        if (module_info(h, &info) && is_game_module(&info))
             found = find_in(info.segmentInfo, 4, target, slots);
     }
     return found;
@@ -387,16 +418,10 @@ static void redirect_segments(const OrbisKernelModuleSegmentInfo *seg, int segs,
 }
 
 static void redirect_all(void) {
-    redirect_segments(g_segments, g_segment_count, -1);
-    OrbisKernelModule handles[256];
-    size_t count = 0;
-    if (sceKernelGetModuleList(handles, sizeof(handles), &count) != 0)
-        return;
-    for (size_t i = 0; i < count && i < 256; i++) {
+    redirect_segments(g_regions, g_region_count, -1);
+    for (int h = 0; h < MAX_HANDLES; h++) {
         OrbisKernelModuleInfo info;
-        memset(&info, 0, sizeof(info));
-        info.size = sizeof(info);
-        if (sceKernelGetModuleInfo(handles[i], &info) == 0 && is_game_module(&info))
+        if (module_info(h, &info) && is_game_module(&info))
             redirect_segments(info.segmentInfo, 4, -1);
     }
 }
@@ -445,68 +470,92 @@ static uint64_t export_of(int handle, const char *symbol) {
     return sceKernelDlsym(handle, symbol, &p) == 0 ? (uint64_t)p : 0;
 }
 
+/* Handle of a system library, by asking the kernel to load it. For a library
+ * the game already uses this only returns the existing handle. */
+static int handle_by_name(const char *name) {
+    int h = (int)sceKernelLoadStartModule(name, 0, NULL, 0, NULL, NULL);
+    return h > 0 ? h : -1;
+}
+
+/* Use this driver if the game imports its functions. */
+static int gnm_try(vanta_state_t *st, int h, const char *name) {
+    static void *mem;
+    uint64_t *slots[MAX_SLOTS];
+    uint64_t submit = export_of(h, "sceGnmSubmitCommandBuffers");
+    uint64_t f[4] = { export_of(h, "sceGnmSubmitAndFlipCommandBuffers"),
+                      export_of(h, "sceGnmSubmitAndFlipCommandBuffersForWorkload"),
+                      export_of(h, "sceGnmRequestFlipAndSubmitDone"),
+                      export_of(h, "sceGnmRequestFlipAndSubmitDoneForWorkload") };
+    if (!submit)
+        return 0;
+    int used = find_slots(submit, slots, 1);
+    for (int k = 0; k < 4 && !used; k++)
+        used = f[k] && find_slots(f[k], slots, 1);
+    if (!used)
+        return 0;
+    if (!mem && !(mem = gpu_alloc())) {
+        atomic_store(&st->overlay_status, OVL_NO_MEMORY);
+        return -1;
+    }
+    memset(mem, 0, OVERLAY_MEM);
+    snprintf(g_gnm_name, sizeof(g_gnm_name), "%s", name);
+    overlay_env_t env = { (gnm_submit_fn)submit, (gnm_flip_fn)f[0], (gnm_flip_wl_fn)f[1],
+                          sleep_us, now_us, mem };
+    overlay_init(&env);
+    g_imports[IMP_FLIP].original = f[0];
+    g_imports[IMP_FLIP_WL].original = f[1];
+    g_imports[IMP_REQ_FLIP].original = f[2];
+    g_imports[IMP_REQ_FLIP_WL].original = f[3];
+    g_imports[IMP_SUBMIT].original = submit;
+    g_imports[IMP_SUBMIT_WL].original = export_of(h, "sceGnmSubmitCommandBuffersForWorkload");
+    atomic_store(&st->overlay_status, OVL_NO_HOOK);
+    return 1;
+}
+
 /* PS4 Pro titles use another GPU driver module, and both can be loaded at once.
  * Take the one whose functions the game really imports. */
 static int gnm_resolve(vanta_state_t *st) {
-    static void *mem;
-    OrbisKernelModule handles[256];
-    size_t count = 0;
-    int seen = 0;
-    if (sceKernelGetModuleList(handles, sizeof(handles), &count) != 0)
-        return 0;
-    for (size_t i = 0; i < count && i < 256; i++) {
+    int seen = 0, modules = 0;
+    for (int h = 0; h < MAX_HANDLES; h++) {
         OrbisKernelModuleInfo info;
-        uint64_t *slots[MAX_SLOTS];
-        memset(&info, 0, sizeof(info));
-        info.size = sizeof(info);
-        if (sceKernelGetModuleInfo(handles[i], &info) != 0 ||
-            strncmp(info.name, "libSceGnmDriver", 15) != 0)
+        if (!module_info(h, &info))
+            continue;
+        modules++;
+        if (strncmp(info.name, "libSceGnmDriver", 15) != 0)
             continue;
         seen = 1;
-        int h = (int)handles[i];
-        uint64_t submit = export_of(h, "sceGnmSubmitCommandBuffers");
-        uint64_t f[4] = { export_of(h, "sceGnmSubmitAndFlipCommandBuffers"),
-                          export_of(h, "sceGnmSubmitAndFlipCommandBuffersForWorkload"),
-                          export_of(h, "sceGnmRequestFlipAndSubmitDone"),
-                          export_of(h, "sceGnmRequestFlipAndSubmitDoneForWorkload") };
-        int used = submit && find_slots(submit, slots, 1);
-        for (int k = 0; k < 4 && !used; k++)
-            used = f[k] && find_slots(f[k], slots, 1);
-        if (!used || !submit)
-            continue;
-        if (!mem && !(mem = gpu_alloc())) {
-            atomic_store(&st->overlay_status, OVL_NO_MEMORY);
-            return 0;
+        int r = gnm_try(st, h, info.name);
+        if (r) {
+            atomic_store(&st->modules_seen, modules);
+            return r > 0;
         }
-        memset(mem, 0, OVERLAY_MEM);
-        snprintf(g_gnm_name, sizeof(g_gnm_name), "%s", info.name);
-        overlay_env_t env = { (gnm_submit_fn)submit, (gnm_flip_fn)f[0], (gnm_flip_wl_fn)f[1],
-                              sleep_us, now_us, mem };
-        overlay_init(&env);
-        g_imports[IMP_FLIP].original = f[0];
-        g_imports[IMP_FLIP_WL].original = f[1];
-        g_imports[IMP_REQ_FLIP].original = f[2];
-        g_imports[IMP_REQ_FLIP_WL].original = f[3];
-        g_imports[IMP_SUBMIT].original = submit;
-        g_imports[IMP_SUBMIT_WL].original = export_of(h, "sceGnmSubmitCommandBuffersForWorkload");
-        atomic_store(&st->overlay_status, OVL_NO_HOOK);
-        return 1;
+    }
+    atomic_store(&st->modules_seen, modules);
+    if (!seen) {
+        /* Only when the scan saw no driver: loading one the game does not use
+         * would create a second copy. */
+        const char *names[2] = { "libSceGnmDriver.sprx", "libSceGnmDriverForNeoMode.sprx" };
+        int neo = sceKernelIsNeoMode() == 1;
+        for (int i = 0; i < 2; i++) {
+            const char *name = names[i ^ neo];
+            int h = handle_by_name(name);
+            if (h < 0)
+                continue;
+            seen = 1;
+            int r = gnm_try(st, h, name);
+            if (r)
+                return r > 0;
+        }
     }
     atomic_store(&st->overlay_status, seen ? OVL_NO_HOOK : OVL_NO_DRIVER);
     return 0;
 }
 
 static uint64_t find_export(const char *module, const char *symbol) {
-    OrbisKernelModule handles[256];
-    size_t count = 0;
-    if (sceKernelGetModuleList(handles, sizeof(handles), &count) != 0)
-        return 0;
-    for (size_t i = 0; i < count && i < 256; i++) {
+    for (int h = 0; h < MAX_HANDLES; h++) {
         OrbisKernelModuleInfo info;
-        memset(&info, 0, sizeof(info));
-        info.size = sizeof(info);
-        if (sceKernelGetModuleInfo(handles[i], &info) == 0 && strcmp(info.name, module) == 0)
-            return export_of((int)handles[i], symbol);
+        if (module_info(h, &info) && strcmp(info.name, module) == 0)
+            return export_of(h, symbol);
     }
     return 0;
 }
@@ -538,10 +587,16 @@ static int flip_hooked(void) {
 /* Called about once a second until everything the game uses is redirected. */
 static void imports_install(vanta_state_t *st) {
     static int driver;
+    regions_refresh();
     if (!driver)
         driver = gnm_resolve(st);
     if (driver && !g_imports[IMP_VO_FLIP].original)
         g_imports[IMP_VO_FLIP].original = find_export("libSceVideoOut.sprx", "sceVideoOutSubmitFlip");
+    if (driver && !g_imports[IMP_VO_FLIP].original) {
+        int h = handle_by_name("libSceVideoOut.sprx");
+        if (h > 0)
+            g_imports[IMP_VO_FLIP].original = export_of(h, "sceVideoOutSubmitFlip");
+    }
     redirect_all();
     if (driver && flip_hooked() && atomic_load(&st->overlay_status) == OVL_NO_HOOK)
         atomic_store(&st->overlay_status, OVL_SEARCHING);
@@ -590,7 +645,9 @@ static void log_write(vanta_state_t *st) {
         ADD("segment %d: offset=0x%lx size=0x%x prot=%d\n", i,
             (unsigned long)((uint64_t)g_segments[i].address - st->module.base),
             g_segments[i].size, g_segments[i].prot);
-    ADD("neo_mode=%d gpu_driver=%s\n", sceKernelIsNeoMode(), g_gnm_name);
+    ADD("neo_mode=%d modules=%d gpu_driver=%s regions=%d\n", sceKernelIsNeoMode(),
+        atomic_load(&st->modules_seen),
+        g_gnm_name, g_region_count);
     for (int i = 0; i < IMP_COUNT; i++)
         ADD("import %s: resolved=%d slots=%d\n", g_imports[i].name,
             g_imports[i].original != 0, g_imports[i].count);
@@ -672,7 +729,8 @@ static void *vanta_thread(void *unused) {
         if (known && !reg->original)
             reg->original = find_export("libSceVideoOut.sprx", "sceVideoOutRegisterBuffers");
         if (known && !reg->count) {
-            redirect_segments(g_segments, g_segment_count, IMP_REGISTER);
+            regions_refresh();
+            redirect_segments(g_regions, g_region_count, IMP_REGISTER);
             g_early = reg->count;
         }
         sceKernelUsleep(known && reg->count ? 100000 : 10000);

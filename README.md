@@ -10,8 +10,8 @@ Prebuilt binary: `release/Vanta.prx`.
 ## Status
 
 Confirmed on a console (2.x): the plugin loads, R3 and the notification menu work.
-The drawn menu did not appear there before 2.4; 2.4 reworks it and has only been
-tested against a simulated console so far.
+The drawn menu did not appear there up to 2.5 ("GPU driver not found"). 2.6 changes
+how the driver is found and has only been tested against a simulated console so far.
 
 | Group | State |
 |---|---|

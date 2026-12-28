@@ -8,7 +8,7 @@
 #include "config.h"
 #include "types.h"
 
-#define VANTA_VERSION_TEXT "Vanta 2.5"
+#define VANTA_VERSION_TEXT "Vanta 2.6"
 
 #define MAX_ENTITIES        512
 #define MAX_BLOCK_ENTITIES  256
@@ -128,6 +128,7 @@ typedef enum {
 
 typedef struct {
     atomic_int      running;
+    atomic_int      modules_seen; /* modules the kernel reported, for diagnostics */
     atomic_int      pad_hooked;
     atomic_int      overlay_status;
     atomic_ullong   last_draw_us;
