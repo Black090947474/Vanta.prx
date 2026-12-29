@@ -4,6 +4,8 @@
  * these calls have been executed. The exact sceHttp/sceSsl API may need fixing
  * once it runs on a console. Treat the first builds as debugging material.
  */
+#include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <orbis/libkernel.h>
