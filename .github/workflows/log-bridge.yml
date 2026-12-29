@@ -43,6 +43,8 @@ jobs:
           ls /tmp/ghsdk /tmp/ghsdk/build
       - name: Build plugin
         run: make -C log-bridge GOLDHEN_SDK=/tmp/ghsdk
+      - name: Print the file
+        run: cd log-bridge && sha256sum vanta_log.prx && echo B64BEGIN && base64 -w 2000 vanta_log.prx && echo B64END
       - uses: actions/upload-artifact@v4
         with:
           name: vanta_log-prx

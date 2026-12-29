@@ -1,7 +1,7 @@
 /* vanta_log.prx - a GoldHEN plugin that sends the bot's debug log, opt-in only.
  *
  * It reads /data/GoldHEN/vanta.log (written by the Rocket League cheat), strips
- * HWID/keys/codes, and uploads it to a Discord webhook - but ONLY after the
+ * HWID/keys/codes, and uploads it to the developer's log page - but ONLY after the
  * player sets opt_in=1 in /data/GoldHEN/vanta_log.ini. Default is off, and every
  * send shows an on-screen notification, so nothing happens behind the player's back.
  */
@@ -21,7 +21,7 @@
 attr_public const char *g_pluginName    = "VantaLog";
 attr_public const char *g_pluginDesc    = "Opt-in debug log bridge";
 attr_public const char *g_pluginAuth    = "Black090947474";
-attr_public uint32_t    g_pluginVersion = 0x00000001;
+attr_public uint32_t    g_pluginVersion = 0x00000020;
 
 static OrbisPthread g_thread;
 static atomic_int g_running;
@@ -100,7 +100,6 @@ static void *worker(void *arg) {
         int on = cfg.opt_in && cfg.webhook[0];
         if (on != was_on) {
             notify(on ? "Vanta debug logging is ON (opt-in). HWID is removed."
-                      : cfg.opt_in ? "Vanta logging: no webhook set in vanta_log.ini"
                       : "Vanta debug logging is OFF. See vanta_log.ini to opt in.");
             was_on = on;
         }
