@@ -25,6 +25,7 @@
 #define MATCH_SLEEP_SEC 285    /* the clock runs 5:00 and stops after goals */
 #define MATCH_LIVE "[ue3] MATCH LIVE!"       /* both are written by the cheat */
 #define MATCH_END "bMatchEnded=1 detected"   /* on the podium */
+#define SEMA_TIMED_OUT 0x8002003Cu
 #define LOWEST_PRIORITY 767   /* 256 is the highest, 700 the default */
 #define ICON_SYSTEM "cxml://psnotification/tex_icon_system"
 
@@ -149,7 +150,9 @@ static int last_event(long *pos) {
 /* One sleep without waking up in between. Returns 0 when the plugin is being unloaded. */
 static int wait_sec(int sec) {
     uint32_t usec = (uint32_t)sec * 1000000u;
-    sceKernelWaitSema(g_wake, 1, &usec);
+    int32_t r = sceKernelWaitSema(g_wake, 1, &usec);
+    if (r != 0 && (uint32_t)r != SEMA_TIMED_OUT)   /* never spin if the call is refused */
+        while (sec-- > 0 && atomic_load(&g_running)) sceKernelUsleep(1000000);
     return atomic_load(&g_running);
 }
 
