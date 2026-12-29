@@ -5,6 +5,9 @@
  * player sets opt_in=1 in /data/GoldHEN/vanta_log.ini. Default is off, and every
  * send shows an on-screen notification, so nothing happens behind the player's back.
  */
+#include <stdatomic.h>
+#include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <orbis/libkernel.h>
@@ -12,6 +15,7 @@
 #include "telemetry_core.h"
 
 #define attr_public __attribute__((visibility("default")))
+#define attr_module_hidden __attribute__((weak, visibility("hidden")))
 #define ICON_SYSTEM "cxml://psnotification/tex_icon_system"
 
 attr_public const char *g_pluginName    = "VantaLog";
@@ -20,6 +24,7 @@ attr_public const char *g_pluginAuth    = "Black090947474";
 attr_public uint32_t    g_pluginVersion = 0x00000001;
 
 static OrbisPthread g_thread;
+static atomic_int g_running;
 static char g_raw[262144];
 static char g_clean[262144 + 4096];
 static char g_body[300000];
@@ -35,21 +40,32 @@ static void notify(const char *text) {
     sceKernelSendNotificationRequest(0, &req, sizeof(req), 0);
 }
 
-static long read_file(const char *path, char *buf, long cap) {
+static long g_offset;   /* everything before this was already sent */
+
+/* Reads only what is new; after a long gap only the newest part. */
+static long read_new(const char *path, char *buf, long cap, long *next) {
     FILE *f = fopen(path, "rb");
     if (!f) return -1;
-    long n = (long)fread(buf, 1, (size_t)cap, f);
+    long n = -1;
+    if (fseek(f, 0, SEEK_END) == 0) {
+        long size = ftell(f), from = g_offset;
+        if (size < from) from = 0;             /* the cheat started a new log */
+        if (size - from > cap) from = size - cap;
+        if (size > from && fseek(f, from, SEEK_SET) == 0) {
+            n = (long)fread(buf, 1, (size_t)(size - from), f);
+            *next = from + n;
+        }
+    }
     fclose(f);
     return n;
 }
 
 static void send_once(const bridge_cfg_t *cfg) {
-    long n = read_file(BRIDGE_LOG, g_raw, sizeof(g_raw) - 1);
+    long next = 0, n = read_new(BRIDGE_LOG, g_raw, sizeof(g_raw) - 1, &next);
     if (n <= 0) return;
     g_raw[n] = 0;
 
     size_t clean = vanta_redact(g_raw, (size_t)n, g_clean, sizeof(g_clean));
-
     size_t body = vanta_build_webhook_body("vanta7boundary", "vanta.log",
         "{\"content\":\"debug log (opt-in, HWID removed)\"}",
         g_clean, clean, g_body, sizeof(g_body));
@@ -57,39 +73,64 @@ static void send_once(const bridge_cfg_t *cfg) {
 
     int r = bridge_post_webhook(cfg->webhook, "multipart/form-data; boundary=vanta7boundary",
                                 g_body, body);
-    notify(r == 0 ? "Vanta: debug log sent (opt-in, HWID removed)"
-                  : "Vanta: debug log send failed");
+    if (r == 0) {
+        g_offset = next;
+        notify("Vanta: debug log sent (opt-in, HWID removed)");
+    } else {
+        char t[96];
+        snprintf(t, sizeof(t), "Vanta: debug log not sent, error 0x%X (%d)", (unsigned)r, r);
+        notify(t);
+    }
+}
+
+/* Sleeps in short steps so unloading does not hang the game. */
+static int wait_sec(int sec) {
+    while (sec-- > 0 && atomic_load(&g_running)) sceKernelUsleep(1000000);
+    return atomic_load(&g_running);
 }
 
 static void *worker(void *arg) {
     (void)arg;
-    sceKernelSleep(20);
-    bridge_cfg_t cfg;
-    int existed = bridge_cfg_load(&cfg);
-    if (!existed || !cfg.opt_in) {
-        notify("Vanta debug logging is OFF. See vanta_log.ini to opt in.");
-        return NULL;  /* nothing is sent unless the player turns it on */
-    }
-    if (cfg.webhook[0] == 0) {
-        notify("Vanta logging: no webhook set in vanta_log.ini");
-        return NULL;
-    }
-    notify("Vanta debug logging is ON (opt-in). HWID is removed.");
+    if (!wait_sec(20)) return NULL;
+    int was_on = -1;
     for (;;) {
-        send_once(&cfg);
-        sceKernelSleep(cfg.interval_sec);
-        bridge_cfg_load(&cfg);              /* pick up a change to opt_in */
-        if (!cfg.opt_in) { notify("Vanta debug logging turned OFF."); return NULL; }
+        /* Read the choice before every send. No file or no opt_in=1 means off. */
+        bridge_cfg_t cfg;
+        bridge_cfg_load(&cfg);
+        int on = cfg.opt_in && cfg.webhook[0];
+        if (on != was_on) {
+            notify(on ? "Vanta debug logging is ON (opt-in). HWID is removed."
+                      : cfg.opt_in ? "Vanta logging: no webhook set in vanta_log.ini"
+                      : "Vanta debug logging is OFF. See vanta_log.ini to opt in.");
+            was_on = on;
+        }
+        if (on) send_once(&cfg);
+        if (!wait_sec(on ? cfg.interval_sec : 60)) return NULL;
     }
 }
 
-attr_public int module_start(size_t argc, const void *argv) {
+attr_public int32_t plugin_load(int32_t argc, const char *argv[]) {
     (void)argc; (void)argv;
-    scePthreadCreate(&g_thread, NULL, worker, NULL, "vanta_log");
+    atomic_store(&g_running, 1);
+    if (scePthreadCreate(&g_thread, NULL, worker, NULL, "vanta_log") != 0) {
+        atomic_store(&g_running, 0);
+        return -1;
+    }
     return 0;
 }
 
-attr_public int module_stop(size_t argc, const void *argv) {
+attr_public int32_t plugin_unload(int32_t argc, const char *argv[]) {
     (void)argc; (void)argv;
+    if (atomic_exchange(&g_running, 0)) scePthreadJoin(g_thread, NULL);
+    return 0;
+}
+
+int32_t attr_module_hidden module_start(size_t argc, const void *args) {
+    (void)argc; (void)args;
+    return 0;
+}
+
+int32_t attr_module_hidden module_stop(size_t argc, const void *args) {
+    (void)argc; (void)args;
     return 0;
 }

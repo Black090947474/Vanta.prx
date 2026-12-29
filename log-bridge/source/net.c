@@ -19,32 +19,32 @@
 
 int bridge_post_webhook(const char *url, const char *content_type,
                         const char *body, unsigned long body_len) {
-    int ret, ok = -1;
+    int ok = -1;
     int net = -1, ssl = -1, http = -1, tmpl = -1, conn = -1, req = -1;
 
-    sceSysmoduleLoadModule(ORBIS_SYSMODULE_NET);
-    sceSysmoduleLoadModule(ORBIS_SYSMODULE_SSL);
-    sceSysmoduleLoadModule(ORBIS_SYSMODULE_HTTP);
+    sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_NET);
+    sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_SSL);
+    sceSysmoduleLoadModuleInternal(ORBIS_SYSMODULE_INTERNAL_HTTP);
 
-    if (sceNetInit() < 0) return -1;
+    sceNetInit();  /* fails harmlessly when the game has already done it */
     net = sceNetPoolCreate("vanta", NET_HEAP, 0);
-    if (net < 0) goto out;
+    if (net < 0) { ok = net; goto out; }
     ssl = sceSslInit(SSL_HEAP);
-    if (ssl < 0) goto out;
+    if (ssl < 0) { ok = ssl; goto out; }
     http = sceHttpInit(net, ssl, HTTP_HEAP);
-    if (http < 0) goto out;
+    if (http < 0) { ok = http; goto out; }
 
     tmpl = sceHttpCreateTemplate(http, "Vanta/" BRIDGE_VERSION, ORBIS_HTTP_VERSION_1_1, 1);
-    if (tmpl < 0) goto out;
+    if (tmpl < 0) { ok = tmpl; goto out; }
     conn = sceHttpCreateConnectionWithURL(tmpl, url, 1);
-    if (conn < 0) goto out;
+    if (conn < 0) { ok = conn; goto out; }
     req = sceHttpCreateRequestWithURL(conn, ORBIS_METHOD_POST, url, body_len);
-    if (req < 0) goto out;
+    if (req < 0) { ok = req; goto out; }
 
-    sceHttpAddRequestHeader(req, "Content-Type", content_type, ORBIS_HTTP_HEADER_OVERWRITE);
+    sceHttpAddRequestHeader(req, "Content-Type", content_type, 0 /* overwrite */);
 
-    ret = sceHttpSendRequest(req, body, body_len);
-    if (ret < 0) goto out;
+    ok = sceHttpSendRequest(req, body, body_len);
+    if (ok < 0) goto out;
 
     int status = 0;
     sceHttpGetStatusCode(req, &status);
@@ -55,7 +55,7 @@ out:
     if (conn >= 0) sceHttpDeleteConnection(conn);
     if (tmpl >= 0) sceHttpDeleteTemplate(tmpl);
     if (http >= 0) sceHttpTerm(http);
-    if (ssl >= 0)  sceSslTerm(ssl);
+    if (ssl >= 0)  sceSslTerm();
     if (net >= 0)  sceNetPoolDestroy(net);
     return ok;
 }
