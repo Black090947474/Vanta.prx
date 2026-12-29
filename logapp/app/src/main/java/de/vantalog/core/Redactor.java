@@ -6,7 +6,7 @@ import java.util.regex.Pattern;
 public final class Redactor {
     private static final String HIDDEN = "[entfernt]";
     private static final Pattern NAMED = Pattern.compile(
-            "(?i)(\\b(?:hwid|license|licence|lic_?key|key|token|code|nonce|secret|password|passwort|psid|srv)\\b\"?\\s*[:=]\\s*\"?)([^\\s\"|,}]+)");
+            "(?i)(\\b(?:vh_token|install_id|hwid|license|licence|lic_?key|key|token|code|nonce|secret|password|passwort|psid|srv)\\b\"?\\s*[:=]\\s*\"?)([^\\s\"|,}]+)");
     private static final Pattern GROUPS = Pattern.compile("\\b[A-Z0-9]{4,8}(?:-[A-Z0-9]{4,8}){1,7}\\b");
     private static final Pattern LONG_HEX = Pattern.compile("\\b(?!0[xX])[0-9a-fA-F]{24,}\\b");
     private static final Pattern MAIL = Pattern.compile("[\\w.+-]+@[\\w-]+\\.[\\w.-]+");

@@ -96,6 +96,7 @@ public class CoreTest {
         assertFalse(Redactor.clean("{\"hwid\":\"QQ11\",\"code\":\"X7K2P9\"}").matches(".*(QQ11|X7K2P9).*"));
         assertFalse(Redactor.clean("got ABCD-1234-EFGH ok").contains("1234"));
         assertFalse(Redactor.clean("a@b.de 192.168.0.5").matches(".*(@|192).*"));
+        assertFalse(Redactor.clean("vh_token=aa11 install_id: bb22").matches(".*(aa11|bb22).*"));
         String t = "[ue3] LIVE CAR: BoostC=0x4A8 PRI=0x410 | gnd=0x7C/0x1 pos=(-120,3300,17)"; assertEquals(t, Redactor.clean(t));
         String f = "[bot] FIRST ACTION! model=SKYBOT-V4 infer=812us thr=1.00"; assertEquals(f, Redactor.clean(f));
     }
