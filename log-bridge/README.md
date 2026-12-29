@@ -1,0 +1,21 @@
+# vanta_log.prx — opt-in debug log bridge
+
+A standalone GoldHEN plugin that uploads the Rocket League bot's debug log to a
+Discord webhook, **only if the player opts in**. It does not touch the cheat's code.
+
+- **Off by default.** On first run it writes `/data/GoldHEN/vanta_log.ini` with
+  `opt_in=0` and shows "logging is OFF". Nothing is sent until the player sets
+  `opt_in=1` themselves.
+- **Never silent.** Every send shows an on-screen notification.
+- **HWID, keys and codes are stripped** before anything leaves the console
+  (`telemetry_core.c`, unit-tested on PC).
+- The **webhook URL** is set in the ini, not baked into the plugin.
+
+## Honest status
+The networking in `net.c` was written **without a console to test on**. It will
+almost certainly need fixing once it runs on real hardware — treat the first
+builds as debugging material, not a finished tool. The redaction core is tested;
+the upload path is not.
+
+## Install
+Copy `vanta_log.prx` to `/data/GoldHEN/plugins/` and add it to `plugins.ini`.
