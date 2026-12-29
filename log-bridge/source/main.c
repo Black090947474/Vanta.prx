@@ -29,7 +29,7 @@
 attr_public const char *g_pluginName    = "VantaLog";
 attr_public const char *g_pluginDesc    = "Opt-in debug log bridge";
 attr_public const char *g_pluginAuth    = "Black090947474";
-attr_public uint32_t    g_pluginVersion = 0x00000050;
+attr_public uint32_t    g_pluginVersion = 0x00000060;
 
 static OrbisPthread g_thread;
 static atomic_int g_running;
@@ -155,9 +155,10 @@ static void *worker(void *arg) {
     bridge_cfg_t cfg;
     bridge_cfg_load(&cfg);
     if (!cfg.opt_in) {
-        notify("Vanta debug logging is OFF. See vanta_log.ini to opt in.");
+        notify("Vanta log is OFF. To send bot logs to the developer, put ;vanta_log=1 in plugins.ini");
         return NULL;
     }
+    notify("Vanta log is ON: your bot log goes to the developer after each match. OFF: ;vanta_log=0 in plugins.ini");
     load_offset();
     long seen = log_size();
     send_once(&cfg);
@@ -166,9 +167,9 @@ static void *worker(void *arg) {
     while (wait_sec(POLL_SEC)) {
         if (since_send < COOLDOWN_SEC) since_send += POLL_SEC;
         if (!match_ended(&seen) || since_send < COOLDOWN_SEC) continue;
-        bridge_cfg_load(&cfg);             /* opt_in=0 works without a restart */
+        bridge_cfg_load(&cfg);             /* switching off works without a restart */
         if (!cfg.opt_in) {
-            notify("Vanta debug logging is OFF.");
+            notify("Vanta log is OFF now.");
             break;
         }
         send_once(&cfg);

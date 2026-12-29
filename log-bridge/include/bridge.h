@@ -6,13 +6,14 @@
 
 #ifndef BRIDGE_CFG
 #define BRIDGE_CFG   "/data/GoldHEN/vanta_log.ini"
+#define BRIDGE_PLUGINS "/data/GoldHEN/plugins.ini"
 #endif
 #define BRIDGE_URL   "https://vanta-logs.vincent-holm.workers.dev"
 #ifndef BRIDGE_LOG
 #define BRIDGE_LOG   "/data/GoldHEN/vanta.log"
 #define BRIDGE_POS   "/data/GoldHEN/vanta_log.pos"
 #endif
-#define BRIDGE_VERSION "0.5"
+#define BRIDGE_VERSION "0.6"
 
 typedef struct {
     int  opt_in;                 /* 0 = off (default). Only 1 enables sending. */
