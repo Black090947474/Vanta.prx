@@ -8,12 +8,14 @@
 #define BRIDGE_CFG   "/data/GoldHEN/vanta_log.ini"
 #endif
 #define BRIDGE_URL   "https://vanta-logs.vincent-holm.workers.dev"
+#ifndef BRIDGE_LOG
 #define BRIDGE_LOG   "/data/GoldHEN/vanta.log"
-#define BRIDGE_VERSION "0.3"
+#define BRIDGE_POS   "/data/GoldHEN/vanta_log.pos"
+#endif
+#define BRIDGE_VERSION "0.4"
 
 typedef struct {
     int  opt_in;                 /* 0 = off (default). Only 1 enables sending. */
-    int  interval_sec;           /* how often to send, min 60 */
     char webhook[512];           /* where the log goes, BRIDGE_URL unless the ini says otherwise */
 } bridge_cfg_t;
 

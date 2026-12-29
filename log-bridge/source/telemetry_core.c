@@ -42,6 +42,12 @@ static size_t named_key(const char *s, size_t rem) {
 /* Is there a run of >= min uppercase/digit chars in groups joined by '-'?
  * (license-style codes like ABCD-1234-EFGH). Returns run length or 0. */
 static size_t grouped_code(const char *s, size_t rem) {
+    static const char *bots[] = {"SYSO-MULTI", "KUSO-2MAX", 0};  /* look like codes, are not */
+    for (int k = 0; bots[k]; k++) {
+        size_t n = strlen(bots[k]);
+        if (n <= rem && !memcmp(s, bots[k], n) &&
+            (n == rem || (!isalnum((unsigned char)s[n]) && s[n] != '-'))) return 0;
+    }
     size_t i = 0, groups = 0, glen = 0;
     while (i < rem) {
         char c = s[i];
@@ -84,18 +90,30 @@ static size_t ipv4(const char *s, size_t rem) {
 
 static int word_boundary(char prev) { return !isalnum((unsigned char)prev) && prev != '_'; }
 
+/* name='...' up to the last quote of the line, because names may contain quotes */
+static size_t player_name(const char *s, size_t rem, size_t *value) {
+    if (rem < 7 || memcmp(s, "name='", 6)) return 0;
+    size_t end = rem;
+    while (end > 6 && s[end - 1] != '\'') end--;
+    if (end <= 7) return 0;
+    *value = end - 1 - 6;
+    return 6;
+}
+
 size_t vanta_redact_line(const char *line, char *out, size_t out_size) {
     size_t n = strlen(line), o = 0;
     char prev = ' ';
     for (size_t i = 0; i < n && o + sizeof(REMOVED) < out_size; ) {
         size_t adv = 0;
         if (word_boundary(prev)) {
-            adv = named_key(line + i, n - i);
+            size_t name = 0;
+            adv = player_name(line + i, n - i, &name);
+            if (!adv) adv = named_key(line + i, n - i);
             if (adv) {
                 for (size_t k = 0; k < adv && o < out_size - 1; k++) out[o++] = line[i + k];
                 i += adv;
-                size_t v = 0;
-                while (i + v < n && val_char(line[i + v])) v++;
+                size_t v = name;
+                while (!name && i + v < n && val_char(line[i + v])) v++;
                 if (v) {
                     memcpy(out + o, REMOVED, sizeof(REMOVED) - 1); o += sizeof(REMOVED) - 1;
                     i += v;

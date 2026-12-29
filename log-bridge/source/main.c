@@ -4,6 +4,9 @@
  * HWID/keys/codes, and uploads it to the developer's log page - but ONLY after the
  * player sets opt_in=1 in /data/GoldHEN/vanta_log.ini. Default is off, and every
  * send shows an on-screen notification, so nothing happens behind the player's back.
+ *
+ * It sends once, right after the game starts, and its thread then ends. Nothing of it
+ * runs during a match. What was played is sent at the next start.
  */
 #include <stdatomic.h>
 #include <stddef.h>
@@ -16,12 +19,14 @@
 
 #define attr_public __attribute__((visibility("default")))
 #define attr_module_hidden __attribute__((weak, visibility("hidden")))
+#define START_DELAY_SEC 20
+#define LOWEST_PRIORITY 767   /* 256 is the highest, 700 the default */
 #define ICON_SYSTEM "cxml://psnotification/tex_icon_system"
 
 attr_public const char *g_pluginName    = "VantaLog";
 attr_public const char *g_pluginDesc    = "Opt-in debug log bridge";
 attr_public const char *g_pluginAuth    = "Black090947474";
-attr_public uint32_t    g_pluginVersion = 0x00000030;
+attr_public uint32_t    g_pluginVersion = 0x00000040;
 
 static OrbisPthread g_thread;
 static atomic_int g_running;
@@ -43,6 +48,21 @@ static void notify(const char *text) {
 #include "lines.h"
 
 static long g_offset;   /* everything before this was already sent */
+
+/* The position survives a restart, so nothing is sent twice. */
+static void load_offset(void) {
+    FILE *f = fopen(BRIDGE_POS, "r");
+    if (!f) return;
+    if (fscanf(f, "%ld", &g_offset) != 1 || g_offset < 0) g_offset = 0;
+    fclose(f);
+}
+
+static void save_offset(void) {
+    FILE *f = fopen(BRIDGE_POS, "w");
+    if (!f) return;
+    fprintf(f, "%ld\n", g_offset);
+    fclose(f);
+}
 
 /* Reads only what is new; after a long gap only the newest part. */
 static long read_new(const char *path, char *buf, long cap, long *next) {
@@ -78,6 +98,7 @@ static void send_once(const bridge_cfg_t *cfg) {
                                 g_body, body);
     if (r == 0) {
         g_offset = next;
+        save_offset();
         notify("Vanta: debug log sent (opt-in, HWID removed)");
     } else {
         char t[96];
@@ -94,21 +115,19 @@ static int wait_sec(int sec) {
 
 static void *worker(void *arg) {
     (void)arg;
-    if (!wait_sec(20)) return NULL;
-    int was_on = -1;
-    for (;;) {
-        /* Read the choice before every send. No file or no opt_in=1 means off. */
-        bridge_cfg_t cfg;
-        bridge_cfg_load(&cfg);
-        int on = cfg.opt_in && cfg.webhook[0];
-        if (on != was_on) {
-            notify(on ? "Vanta debug logging is ON (opt-in). HWID is removed."
-                      : "Vanta debug logging is OFF. See vanta_log.ini to opt in.");
-            was_on = on;
-        }
-        if (on) send_once(&cfg);
-        if (!wait_sec(on ? cfg.interval_sec : 60)) return NULL;
+    scePthreadSetprio(scePthreadSelf(), LOWEST_PRIORITY);
+    if (!wait_sec(START_DELAY_SEC)) return NULL;
+
+    /* No file or no opt_in=1 means off. */
+    bridge_cfg_t cfg;
+    bridge_cfg_load(&cfg);
+    if (cfg.opt_in) {
+        load_offset();
+        send_once(&cfg);
+    } else {
+        notify("Vanta debug logging is OFF. See vanta_log.ini to opt in.");
     }
+    return NULL;
 }
 
 attr_public int32_t plugin_load(int32_t argc, const char *argv[]) {

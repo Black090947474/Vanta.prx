@@ -6,6 +6,8 @@ log page run by the developer (Cloudflare), **only if the player opts in**. It d
 - **Off by default.** On first run it writes `/data/GoldHEN/vanta_log.ini` with
   `opt_in=0` and shows "logging is OFF". Nothing is sent until the player sets
   `opt_in=1` themselves.
+- **Not active in matches.** It sends once, about 20 seconds after the game starts, then its
+  thread ends. A session is sent at the next start.
 - **Never silent.** Every send shows an on-screen notification.
 - **HWID, keys and codes are stripped** before anything leaves the console
   (`telemetry_core.c`, unit-tested on PC).
