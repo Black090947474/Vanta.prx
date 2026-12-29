@@ -21,7 +21,7 @@
 attr_public const char *g_pluginName    = "VantaLog";
 attr_public const char *g_pluginDesc    = "Opt-in debug log bridge";
 attr_public const char *g_pluginAuth    = "Black090947474";
-attr_public uint32_t    g_pluginVersion = 0x00000020;
+attr_public uint32_t    g_pluginVersion = 0x00000030;
 
 static OrbisPthread g_thread;
 static atomic_int g_running;
@@ -40,6 +40,8 @@ static void notify(const char *text) {
     sceKernelSendNotificationRequest(0, &req, sizeof(req), 0);
 }
 
+#include "lines.h"
+
 static long g_offset;   /* everything before this was already sent */
 
 /* Reads only what is new; after a long gap only the newest part. */
@@ -53,6 +55,7 @@ static long read_new(const char *path, char *buf, long cap, long *next) {
         if (size - from > cap) from = size - cap;
         if (size > from && fseek(f, from, SEEK_SET) == 0) {
             n = (long)fread(buf, 1, (size_t)(size - from), f);
+            n = whole_lines(buf, n, from > 0 && from != g_offset, &from);
             *next = from + n;
         }
     }

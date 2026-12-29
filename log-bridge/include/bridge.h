@@ -9,7 +9,7 @@
 #endif
 #define BRIDGE_URL   "https://vanta-logs.vincent-holm.workers.dev"
 #define BRIDGE_LOG   "/data/GoldHEN/vanta.log"
-#define BRIDGE_VERSION "0.2"
+#define BRIDGE_VERSION "0.3"
 
 typedef struct {
     int  opt_in;                 /* 0 = off (default). Only 1 enables sending. */

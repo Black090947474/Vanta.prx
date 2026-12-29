@@ -38,6 +38,9 @@ int bridge_post_webhook(const char *url, const char *content_type,
 
     tmpl = sceHttpCreateTemplate(http, "Vanta/" BRIDGE_VERSION, ORBIS_HTTP_VERSION_1_1, 1);
     if (tmpl < 0) { ok = tmpl; goto out; }
+    sceHttpSetConnectTimeOut(tmpl, 10 * 1000 * 1000);  /* microseconds */
+    sceHttpSetSendTimeOut(tmpl, 20 * 1000 * 1000);
+    sceHttpSetRecvTimeOut(tmpl, 20 * 1000 * 1000);
     conn = sceHttpCreateConnectionWithURL(tmpl, url, 1);
     if (conn < 0) { ok = conn; goto out; }
     req = sceHttpCreateRequestWithURL(conn, ORBIS_METHOD_POST, url, body_len);
@@ -57,7 +60,7 @@ out:
     if (conn >= 0) sceHttpDeleteConnection(conn);
     if (tmpl >= 0) sceHttpDeleteTemplate(tmpl);
     if (http >= 0) sceHttpTerm(http);
-    if (ssl >= 0)  sceSslTerm();
+    if (ssl >= 0)  sceSslTerm(ssl);  /* the id matters: the cheat has its own context */
     if (net >= 0)  sceNetPoolDestroy(net);
     return ok;
 }

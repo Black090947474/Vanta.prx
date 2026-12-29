@@ -21,7 +21,7 @@ static int val_char(char c) {
 /* Named fields whose value must be dropped: hwid=, key:, code=, token, nonce,
  * secret, password, psid, srv, license. Returns value-start advance or 0. */
 static size_t named_key(const char *s, size_t rem) {
-    static const char *keys[] = {"hwid", "licence", "license", "lic_key", "key",
+    static const char *keys[] = {"vh_token", "install_id", "hwid", "licence", "license", "lic_key", "key",
         "token", "code", "nonce", "secret", "password", "passwort", "psid", "srv", 0};
     for (int k = 0; keys[k]; k++) {
         size_t kl = strlen(keys[k]);
