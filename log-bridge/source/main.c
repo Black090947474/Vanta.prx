@@ -5,8 +5,8 @@
  * player sets opt_in=1 in /data/GoldHEN/vanta_log.ini. Default is off, and every
  * send shows an on-screen notification, so nothing happens behind the player's back.
  *
- * It sends once, right after the game starts, and its thread then ends. Nothing of it
- * runs during a match. What was played is sent at the next start.
+ * It sends when the game has started and after each match. During a match it only looks
+ * at the few new log lines every 5 seconds, on the lowest priority, and never sends.
  */
 #include <stdatomic.h>
 #include <stddef.h>
@@ -20,13 +20,16 @@
 #define attr_public __attribute__((visibility("default")))
 #define attr_module_hidden __attribute__((weak, visibility("hidden")))
 #define START_DELAY_SEC 20
+#define POLL_SEC 5
+#define COOLDOWN_SEC 60        /* the end can be logged twice, and the server limits the rate */
+#define MATCH_END "bMatchEnded=1 detected"   /* written by the cheat on the podium */
 #define LOWEST_PRIORITY 767   /* 256 is the highest, 700 the default */
 #define ICON_SYSTEM "cxml://psnotification/tex_icon_system"
 
 attr_public const char *g_pluginName    = "VantaLog";
 attr_public const char *g_pluginDesc    = "Opt-in debug log bridge";
 attr_public const char *g_pluginAuth    = "Black090947474";
-attr_public uint32_t    g_pluginVersion = 0x00000040;
+attr_public uint32_t    g_pluginVersion = 0x00000050;
 
 static OrbisPthread g_thread;
 static atomic_int g_running;
@@ -107,6 +110,36 @@ static void send_once(const bridge_cfg_t *cfg) {
     }
 }
 
+static long log_size(void) {
+    FILE *f = fopen(BRIDGE_LOG, "rb");
+    if (!f) return 0;
+    long size = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : 0;
+    fclose(f);
+    return size > 0 ? size : 0;
+}
+
+/* Looks for the end of a match in the lines written since *pos. */
+static int match_ended(long *pos) {
+    char line[512];
+    int found = 0;
+    long size = log_size();
+    if (size < *pos) *pos = 0;             /* the cheat started a new log */
+    if (size == *pos) return 0;
+    FILE *f = fopen(BRIDGE_LOG, "rb");
+    if (!f) return 0;
+    if (fseek(f, *pos, SEEK_SET) == 0) {
+        while (fgets(line, sizeof(line), f)) {
+            size_t n = strlen(line);
+            /* A line still being written is read again next time. */
+            if (n + 1 < sizeof(line) && (n == 0 || line[n - 1] != '\n')) break;
+            if (strstr(line, MATCH_END)) found = 1;
+            *pos = ftell(f);
+        }
+    }
+    fclose(f);
+    return found;
+}
+
 /* Sleeps in short steps so unloading does not hang the game. */
 static int wait_sec(int sec) {
     while (sec-- > 0 && atomic_load(&g_running)) sceKernelUsleep(1000000);
@@ -118,14 +151,28 @@ static void *worker(void *arg) {
     scePthreadSetprio(scePthreadSelf(), LOWEST_PRIORITY);
     if (!wait_sec(START_DELAY_SEC)) return NULL;
 
-    /* No file or no opt_in=1 means off. */
+    /* No file or no opt_in=1 means off, and then the thread ends. */
     bridge_cfg_t cfg;
     bridge_cfg_load(&cfg);
-    if (cfg.opt_in) {
-        load_offset();
-        send_once(&cfg);
-    } else {
+    if (!cfg.opt_in) {
         notify("Vanta debug logging is OFF. See vanta_log.ini to opt in.");
+        return NULL;
+    }
+    load_offset();
+    long seen = log_size();
+    send_once(&cfg);
+
+    int since_send = 0;
+    while (wait_sec(POLL_SEC)) {
+        if (since_send < COOLDOWN_SEC) since_send += POLL_SEC;
+        if (!match_ended(&seen) || since_send < COOLDOWN_SEC) continue;
+        bridge_cfg_load(&cfg);             /* opt_in=0 works without a restart */
+        if (!cfg.opt_in) {
+            notify("Vanta debug logging is OFF.");
+            break;
+        }
+        send_once(&cfg);
+        since_send = 0;
     }
     return NULL;
 }

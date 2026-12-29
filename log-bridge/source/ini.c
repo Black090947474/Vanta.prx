@@ -20,7 +20,7 @@ int bridge_cfg_load(bridge_cfg_t *out) {
                   "# Set opt_in=1 only if you agree to send your bot debug log to the developer.\n"
                   "# Your HWID and any keys are removed before anything is sent.\n"
                   "# Logs are deleted after about 14 days. opt_in=0 stops it at any time.\n"
-                  "# The log of your last session is sent once when the game starts.\n"
+                  "# The log is sent when the game starts and after each match.\n"
                   "opt_in=0\n"
                   "webhook=" BRIDGE_URL "\n", w);
             fclose(w);

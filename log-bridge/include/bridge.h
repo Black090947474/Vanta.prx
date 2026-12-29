@@ -12,7 +12,7 @@
 #define BRIDGE_LOG   "/data/GoldHEN/vanta.log"
 #define BRIDGE_POS   "/data/GoldHEN/vanta_log.pos"
 #endif
-#define BRIDGE_VERSION "0.4"
+#define BRIDGE_VERSION "0.5"
 
 typedef struct {
     int  opt_in;                 /* 0 = off (default). Only 1 enables sending. */
