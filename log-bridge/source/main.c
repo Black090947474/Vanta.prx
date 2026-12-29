@@ -5,8 +5,9 @@
  * player sets opt_in=1 in /data/GoldHEN/vanta_log.ini. Default is off, and every
  * send shows an on-screen notification, so nothing happens behind the player's back.
  *
- * It sends when the game has started and after each match. During a match it only looks
- * at the few new log lines every 5 seconds, on the lowest priority, and never sends.
+ * It sends when the game has started and after each match. When a match begins it sleeps
+ * without waking up for MATCH_SLEEP_SEC, because a match cannot end earlier (except by
+ * forfeit). Only then, and in the menus, it looks at the new log lines every 10 seconds.
  */
 #include <stdatomic.h>
 #include <stddef.h>
@@ -20,19 +21,21 @@
 #define attr_public __attribute__((visibility("default")))
 #define attr_module_hidden __attribute__((weak, visibility("hidden")))
 #define START_DELAY_SEC 20
-#define POLL_SEC 5
-#define COOLDOWN_SEC 60        /* the end can be logged twice, and the server limits the rate */
-#define MATCH_END "bMatchEnded=1 detected"   /* written by the cheat on the podium */
+#define POLL_SEC 10
+#define MATCH_SLEEP_SEC 285    /* the clock runs 5:00 and stops after goals */
+#define MATCH_LIVE "[ue3] MATCH LIVE!"       /* both are written by the cheat */
+#define MATCH_END "bMatchEnded=1 detected"   /* on the podium */
 #define LOWEST_PRIORITY 767   /* 256 is the highest, 700 the default */
 #define ICON_SYSTEM "cxml://psnotification/tex_icon_system"
 
 attr_public const char *g_pluginName    = "VantaLog";
 attr_public const char *g_pluginDesc    = "Opt-in debug log bridge";
 attr_public const char *g_pluginAuth    = "Black090947474";
-attr_public uint32_t    g_pluginVersion = 0x00000060;
+attr_public uint32_t    g_pluginVersion = 0x00000070;
 
 static OrbisPthread g_thread;
 static atomic_int g_running;
+static OrbisKernelSema g_wake;   /* signalled only to end the thread */
 static char g_raw[262144];
 static char g_clean[262144 + 4096];
 static char g_body[300000];
@@ -118,31 +121,35 @@ static long log_size(void) {
     return size > 0 ? size : 0;
 }
 
-/* Looks for the end of a match in the lines written since *pos. */
-static int match_ended(long *pos) {
+enum { EV_NONE, EV_LIVE, EV_END };
+
+/* The last match event in the lines written since *pos. */
+static int last_event(long *pos) {
     char line[512];
-    int found = 0;
+    int ev = EV_NONE;
     long size = log_size();
     if (size < *pos) *pos = 0;             /* the cheat started a new log */
-    if (size == *pos) return 0;
+    if (size == *pos) return ev;
     FILE *f = fopen(BRIDGE_LOG, "rb");
-    if (!f) return 0;
+    if (!f) return ev;
     if (fseek(f, *pos, SEEK_SET) == 0) {
         while (fgets(line, sizeof(line), f)) {
             size_t n = strlen(line);
             /* A line still being written is read again next time. */
             if (n + 1 < sizeof(line) && (n == 0 || line[n - 1] != '\n')) break;
-            if (strstr(line, MATCH_END)) found = 1;
+            if (strstr(line, MATCH_END)) ev = EV_END;
+            else if (strstr(line, MATCH_LIVE)) ev = EV_LIVE;
             *pos = ftell(f);
         }
     }
     fclose(f);
-    return found;
+    return ev;
 }
 
-/* Sleeps in short steps so unloading does not hang the game. */
+/* One sleep without waking up in between. Returns 0 when the plugin is being unloaded. */
 static int wait_sec(int sec) {
-    while (sec-- > 0 && atomic_load(&g_running)) sceKernelUsleep(1000000);
+    uint32_t usec = (uint32_t)sec * 1000000u;
+    sceKernelWaitSema(g_wake, 1, &usec);
     return atomic_load(&g_running);
 }
 
@@ -163,26 +170,36 @@ static void *worker(void *arg) {
     long seen = log_size();
     send_once(&cfg);
 
-    int since_send = 0;
-    while (wait_sec(POLL_SEC)) {
-        if (since_send < COOLDOWN_SEC) since_send += POLL_SEC;
-        if (!match_ended(&seen) || since_send < COOLDOWN_SEC) continue;
-        bridge_cfg_load(&cfg);             /* switching off works without a restart */
-        if (!cfg.opt_in) {
-            notify("Vanta log is OFF now.");
-            break;
+    int played = 0, delay = POLL_SEC;
+    while (wait_sec(delay)) {
+        int polling = delay == POLL_SEC;
+        int ev = last_event(&seen);
+        delay = POLL_SEC;
+        if (ev == EV_LIVE) {
+            played = 1;
+            /* After the long sleep the start time is unknown, so keep looking. A match that
+             * ended meanwhile is sent with this one, never while this one is running. */
+            if (polling) delay = MATCH_SLEEP_SEC;
+        } else if (ev == EV_END && played) {   /* the end can be logged more than once */
+            played = 0;
+            bridge_cfg_load(&cfg);             /* switching off works without a restart */
+            if (!cfg.opt_in) {
+                notify("Vanta log is OFF now.");
+                break;
+            }
+            send_once(&cfg);
         }
-        send_once(&cfg);
-        since_send = 0;
     }
     return NULL;
 }
 
 attr_public int32_t plugin_load(int32_t argc, const char *argv[]) {
     (void)argc; (void)argv;
+    if (sceKernelCreateSema(&g_wake, "vanta_log", 0, 0, 1, NULL) != 0) return -1;
     atomic_store(&g_running, 1);
     if (scePthreadCreate(&g_thread, NULL, worker, NULL, "vanta_log") != 0) {
         atomic_store(&g_running, 0);
+        sceKernelDeleteSema(g_wake);
         return -1;
     }
     return 0;
@@ -190,7 +207,11 @@ attr_public int32_t plugin_load(int32_t argc, const char *argv[]) {
 
 attr_public int32_t plugin_unload(int32_t argc, const char *argv[]) {
     (void)argc; (void)argv;
-    if (atomic_exchange(&g_running, 0)) scePthreadJoin(g_thread, NULL);
+    if (atomic_exchange(&g_running, 0)) {
+        sceKernelSignalSema(g_wake, 1);
+        scePthreadJoin(g_thread, NULL);
+        sceKernelDeleteSema(g_wake);
+    }
     return 0;
 }
 

@@ -34,6 +34,7 @@ jobs:
         run: |
           cd "$OO_PS4_TOOLCHAIN/include/orbis"
           grep -nE 'sceNetInit|sceNetPool|sceSslInit|sceSslTerm|sceHttp(Init|Term|CreateTemplate|CreateConnectionWithURL|CreateRequestWithURL|AddRequestHeader|SendRequest|GetStatusCode|Delete[A-Z][a-z]+)\(' Net.h Ssl.h Http.h _types/*.h || true
+          grep -nE 'Sema' libkernel.h _types/kernel.h || true
           grep -rnE 'SYSMODULE.*(NET|SSL|HTTP)|HTTP_VERSION|METHOD_POST|HEADER_OVERWRITE' . || true
       - name: Get and build GoldHEN SDK
         run: |

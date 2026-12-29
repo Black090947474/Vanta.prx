@@ -6,9 +6,9 @@ log page run by the developer (Cloudflare), **only if the player opts in**. It d
 - **Off by default.** On first run it writes `/data/GoldHEN/vanta_log.ini` with
   `opt_in=0` and shows "logging is OFF". Nothing is sent until the player sets
   `opt_in=1` themselves.
-- **Never sends in a match on purpose.** It sends about 20 seconds after the game starts and at the end of
-  each match. In between it only checks the new log lines every 5 seconds, on the lowest
-  priority. A match that is left early is sent together with the next one.
+- **Asleep in matches.** It sends about 20 seconds after the game starts and at the end of each
+  match. When a match begins it sleeps for 285 seconds without waking up, then looks at the new
+  log lines every 10 seconds until the end. A match that ends early is sent with the next one.
 - **Switch.** `;vanta_log=1` in `/data/GoldHEN/plugins.ini` turns it on, `;vanta_log=0` turns it off.
   GoldHEN skips lines that start with `;`. Without that line, `opt_in` in `vanta_log.ini` decides.
 - **Never silent.** It says at every game start whether it is on or off. Every send shows an on-screen notification.
