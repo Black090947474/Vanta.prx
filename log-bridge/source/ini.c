@@ -1,6 +1,7 @@
 /* Reads /data/GoldHEN/vanta_log.ini. If it does not exist, writes a default
  * file with opt_in=0 so the player has something to edit, and stays off. */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "bridge.h"
 

@@ -3,34 +3,47 @@ on:
   push:
     branches: [vanta-log-bridge]
     paths: ['log-bridge/**', '.github/workflows/log-bridge.yml']
-  workflow_dispatch:
 permissions:
   contents: read
 jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
       - name: Get OpenOrbis toolchain
         run: |
-          cd /opt
-          curl -sSL -o oo.zip https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/latest/download/toolchain-llvm-18.tar.gz || \
-          curl -sSL -o oo.tar.gz https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/latest/download/toolchain-llvm.tar.gz
-          (tar xf oo.tar.gz 2>/dev/null || unzip -q oo.zip)
-          ls
+          set -e
+          R=OpenOrbis/OpenOrbis-PS4-Toolchain
+          gh api "repos/$R/releases?per_page=5" --jq '.[]|.tag_name as $t|.assets[]|"ASSET \($t) \(.name) \(.size)"'
+          URL=$(gh api "repos/$R/releases?per_page=10" --jq '[.[].assets[]|select(.name|test("\\.(tar\\.gz|tgz|zip)$"))|select(.name|test("win|mac|pkg|exe";"i")|not)][0].browser_download_url')
+          echo "USING $URL"
+          mkdir -p /tmp/oo && curl -fsSL -o /tmp/oo.pkg "$URL"
+          file /tmp/oo.pkg
+          tar xf /tmp/oo.pkg -C /tmp/oo 2>/dev/null || unzip -q /tmp/oo.pkg -d /tmp/oo
+          for z in $(find /tmp/oo -maxdepth 2 -name '*.tar.gz'); do tar xf "$z" -C /tmp/oo; done
+          LINK=$(find /tmp/oo -name link.x | head -1)
+          test -n "$LINK"
+          ROOT=$(dirname "$LINK")
+          chmod +x "$ROOT"/bin/linux/* || true
+          echo "ROOT $ROOT"; ls "$ROOT" "$ROOT/bin/linux"; ls "$ROOT/lib" | grep -iE 'net|ssl|http'; ls "$ROOT/include/orbis" | grep -iE 'net|ssl|http|sysmodule'
+          echo "OO_PS4_TOOLCHAIN=$ROOT" >> "$GITHUB_ENV"
+      - name: Show network headers
+        run: |
+          cd "$OO_PS4_TOOLCHAIN/include/orbis"
+          grep -nE 'sceNetInit|sceNetPool|sceSslInit|sceSslTerm|sceHttp(Init|Term|CreateTemplate|CreateConnectionWithURL|CreateRequestWithURL|AddRequestHeader|SendRequest|GetStatusCode|Delete[A-Z][a-z]+)\(' Net.h Ssl.h Http.h _types/*.h || true
+          grep -rnE 'SYSMODULE.*(NET|SSL|HTTP)|HTTP_VERSION|METHOD_POST|HEADER_OVERWRITE' . || true
       - name: Get and build GoldHEN SDK
         run: |
-          git clone --depth 1 https://github.com/GoldHEN/GoldHEN_Plugins_SDK /opt/ghsdk
-          export OO_PS4_TOOLCHAIN=/opt/OpenOrbis/PS4Toolchain
-          make -C /opt/ghsdk || true
+          sudo apt-get update -qq && sudo apt-get install -y -qq clang lld
+          git clone --depth 1 https://github.com/GoldHEN/GoldHEN_Plugins_SDK /tmp/ghsdk
+          make -C /tmp/ghsdk
+          ls /tmp/ghsdk /tmp/ghsdk/build
       - name: Build plugin
-        run: |
-          export OO_PS4_TOOLCHAIN=/opt/OpenOrbis/PS4Toolchain
-          export GOLDHEN_SDK=/opt/ghsdk
-          make -C log-bridge
+        run: make -C log-bridge GOLDHEN_SDK=/tmp/ghsdk
       - uses: actions/upload-artifact@v4
-        if: success()
         with:
           name: vanta_log-prx
           path: log-bridge/vanta_log.prx
