@@ -1,0 +1,46 @@
+name: Build SPRX
+
+on:
+  push:
+    branches: [kyas-rdr]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install compiler
+        run: sudo apt-get update && sudo apt-get install -y clang lld llvm
+
+      - name: OpenOrbis toolchain
+        run: |
+          curl -fsSL -o /tmp/oo.tar.gz https://github.com/OpenOrbis/OpenOrbis-PS4-Toolchain/releases/download/v0.5.2/v0.5.2.tar.gz
+          echo "92457ea5cb4b5fe80ca45a578f7899458fec5634143c7091a605cde823941334  /tmp/oo.tar.gz" | sha256sum -c
+          mkdir -p $HOME/oo && tar xzf /tmp/oo.tar.gz -C $HOME/oo
+          chmod +x $HOME/oo/OpenOrbis/PS4Toolchain/bin/linux/*
+          echo "OO_PS4_TOOLCHAIN=$HOME/oo/OpenOrbis/PS4Toolchain" >> $GITHUB_ENV
+
+      - name: GoldHEN plugin SDK
+        run: |
+          git clone https://github.com/GoldHEN/GoldHEN_Plugins_SDK.git $HOME/ghsdk
+          git -C $HOME/ghsdk checkout bcea3c7ef01dac6d7f9f49ebf9e90fe66d86f5f7
+          make -C $HOME/ghsdk
+          echo "GOLDHEN_SDK=$HOME/ghsdk" >> $GITHUB_ENV
+
+      - name: Test
+        run: make test
+
+      - name: Build
+        run: make
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kyas_rdr
+          path: kyas_rdr.sprx
+          if-no-files-found: error
