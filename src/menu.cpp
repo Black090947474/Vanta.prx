@@ -260,9 +260,7 @@ static void draw_status(const canvas_t *c, int x, int y) {
     snprintf(b, sizeof(b), "PSN:        %.40s", guard::text());                                  put(ok ? TEXT : RED);
     snprintf(b, sizeof(b), "Controller: %s", plat_pad_hooked() ? "connected" : "not found");     put(plat_pad_hooked() ? GREEN : RED);
     snprintf(b, sizeof(b), "Drawing:    %.40s", plat_overlay_status());                          put(TEXT);
-    char t[64];
-    recover::text(t, sizeof(t));
-    snprintf(b, sizeof(b), "Recover:    %.60s", t);                                              put(recover::ready() ? GREEN : TEXT);
+    snprintf(b, sizeof(b), "Recover:    %s", recover::ready() ? "connected" : "not ready, see its tab");   put(recover::ready() ? GREEN : TEXT);
     y += 6 * c->scale;
     snprintf(b, sizeof(b), "Problems? Send " RDR_DIR "rdr_status.txt");                          put(DIM);
 }
