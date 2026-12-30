@@ -110,12 +110,10 @@ static void filter(OrbisPadData *data, int n) {
 
     // Anti-AFK: after 20 s without input, look a little to one side and back, every 15 s.
     static uint64_t last_input;
-    static bool     was_idle;
     if (held || !centred(l.x) || !centred(l.y) || !centred(r.x) || !centred(r.y) || !last_input) last_input = now;
     const uint64_t idle = now - last_input;
-    was_idle = idle > 20000000;
     int nudge = 0;
-    if (cfg.anti_afk && was_idle) {
+    if (cfg.anti_afk && idle > 20000000) {
         const uint64_t phase = idle % 15000000;
         nudge = phase < 250000 ? 90 : phase < 500000 ? -90 : 0;
     }

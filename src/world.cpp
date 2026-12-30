@@ -31,6 +31,8 @@ static Type T[] = {
 };
 static constexpr int TYPES = sizeof(T) / sizeof(T[0]);
 static constexpr size_t CHUNK = 0x4000;
+static constexpr int SERVER_PLAYER = 2;             // the host's second, slightly late copy of every player
+static_assert(TYPES > SERVER_PLAYER);
 
 enum class Step { Wait, Names, Infos, Tables, Objects, Failed };
 static Step        s_step = Step::Wait;
@@ -153,7 +155,23 @@ static bool alive(const Obj &o) { uint64_t v; return rd(o.addr, v) && v == T[o.t
 
 static bool ours(uint64_t a, const void *p, size_t n) { return a >= (uint64_t)p && a < (uint64_t)p + n; }
 
+// Only what a switched-on feature shows, so that hundreds of hoppers cannot crowd out the players.
+static bool wanted(int type) {
+    const Config &c = g_config;
+    switch (T[type].kind) {
+    case Kind::Local:   return true;
+    case Kind::Player:  return (c.esp_player || c.radar) && (type != SERVER_PLAYER || !T[SERVER_PLAYER - 1].vtable);
+    case Kind::Hostile: return c.esp_hostile;
+    case Kind::Passive: return c.esp_passive;
+    case Kind::Item:    return c.esp_item;
+    case Kind::Chest:   return c.esp_chest;
+    case Kind::Storage: return c.esp_storage;
+    }
+    return false;
+}
+
 static void remember(uint64_t addr, int type) {
+    if (!wanted(type)) return;
     if (ours(addr, T, sizeof(T)) || ours(addr, s_buf, sizeof(s_buf))) return;   // this plugin's own copies
     for (int i = 0; i < s_objs; i++)
         if (s_obj[i].addr == addr) { s_obj[i].type = type; return; }
@@ -163,16 +181,45 @@ static void remember(uint64_t addr, int type) {
 static void prune() {
     int n = 0;
     for (int i = 0; i < s_objs; i++)
-        if (alive(s_obj[i])) s_obj[n++] = s_obj[i];
+        if (wanted(s_obj[i].type) && alive(s_obj[i])) s_obj[n++] = s_obj[i];
     s_objs = n;
+}
+
+static uint64_t s_vt_lo, s_vt_hi;
+
+static bool scan_chunk(uint64_t a, size_t n) {
+    bool hit = false;
+    mem_cache_reset();                               // the game may free memory at any time
+    if (!mem_read(a, s_buf, n)) return false;
+    for (size_t i = 0; i + 8 <= n; i += 8) {
+        uint64_t v;
+        memcpy(&v, s_buf + i, 8);
+        if (v < s_vt_lo || v > s_vt_hi) continue;
+        for (int k = 0; k < TYPES; k++)
+            if (T[k].vtable == v) { remember(a + i, k); hit = true; }
+    }
+    return hit;
+}
+
+// New objects mostly appear next to old ones: chunks with a hit are looked at again every second or so.
+static constexpr int MAX_HOT = 1024;
+static uint64_t s_hot[MAX_HOT];
+static int s_hots, s_hot_next;
+static void scan_hot(int chunks) {
+    while (chunks-- > 0 && s_hots) scan_chunk(s_hot[s_hot_next++ % s_hots], CHUNK);
+}
+static void note_hot(uint64_t a) {
+    static int replace;
+    for (int i = 0; i < s_hots; i++) if (s_hot[i] == a) return;
+    if (s_hots < MAX_HOT) s_hot[s_hots++] = a;
+    else s_hot[replace++ % MAX_HOT] = a;
 }
 
 static void scan_heap(int chunks) {
     static mem_region_t r;
-    static uint64_t vt_lo, vt_hi;
-    vt_lo = UINT64_MAX; vt_hi = 0;
+    s_vt_lo = UINT64_MAX; s_vt_hi = 0;
     for (const Type &t : T)
-        if (t.vtable) { if (t.vtable < vt_lo) vt_lo = t.vtable; if (t.vtable > vt_hi) vt_hi = t.vtable; }
+        if (t.vtable) { if (t.vtable < s_vt_lo) s_vt_lo = t.vtable; if (t.vtable > s_vt_hi) s_vt_hi = t.vtable; }
     while (chunks-- > 0) {
         if (!r.size && !mem_next_heap(s_at, &r)) {
             s_at = 0;                                // whole heap done, start over
@@ -183,15 +230,7 @@ static void scan_heap(int chunks) {
         }
         if (in_module(r.addr) && r.addr + r.size <= s_base + s_size) { s_at = r.addr + r.size; r.size = 0; continue; }
         const size_t n = r.size < CHUNK ? (size_t)r.size : CHUNK;
-        mem_cache_reset();                           // the game may free memory at any time
-        if (mem_read(r.addr, s_buf, n))
-            for (size_t i = 0; i + 8 <= n; i += 8) {
-                uint64_t v;
-                memcpy(&v, s_buf + i, 8);
-                if (v < vt_lo || v > vt_hi) continue;
-                for (int k = 0; k < TYPES; k++)
-                    if (T[k].vtable == v) remember(r.addr + i, k);
-            }
+        if (scan_chunk(r.addr, n) && n == CHUNK) note_hot(r.addr);
         s_scanned += n;
         r.addr += n;
         r.size -= n;
@@ -365,20 +404,22 @@ static void find_block(Vec3 me) {
 
 // ---- Putting it together ----------------------------------------------------
 
+// Neither side waits: the game's threads and this one have fixed priorities, so spinning on a lock
+// whose holder shares the core would freeze the game. A missed exchange only costs one frame.
 static void publish() {
-    while (s_lock.test_and_set(std::memory_order_acquire)) __builtin_ia32_pause();
+    if (s_lock.test_and_set(std::memory_order_acquire)) return;
     s_out = s_new;
     s_lock.clear(std::memory_order_release);
 }
 void snapshot(Snapshot &out) {
-    while (s_lock.test_and_set(std::memory_order_acquire)) __builtin_ia32_pause();
+    if (s_lock.test_and_set(std::memory_order_acquire)) return;   // keeps the previous one
     out = s_out;
     s_lock.clear(std::memory_order_release);
 }
 
 static bool duplicate(const Entity &e) {
     for (int i = 0; i < s_new.count; i++)
-        if (s_new.e[i].kind == e.kind && length(s_new.e[i].box.lo - e.box.lo) < 0.3f) return true;
+        if (s_new.e[i].kind == e.kind && length(s_new.e[i].box.lo - e.box.lo) < 0.5f) return true;
     return false;
 }
 
@@ -429,7 +470,8 @@ void tick(uint64_t now) {
     }
     if (s_step != Step::Objects) { find_types(); return; }
 
-    scan_heap(64);                                   // 1 MB per tick
+    scan_heap(s_passes ? 64 : 256);                  // 1 MB per tick, 4 MB until the first pass is done
+    scan_hot(8);
     if (now >= next_prune) { next_prune = now + 500000; prune(); }
 
     const bool search = now >= next_search;
@@ -444,7 +486,9 @@ void tick(uint64_t now) {
     if (!obj) {
         s_text.store("waiting for a world");
         if (s_new.have_pos) { s_new = {}; publish(); }
-        if (!lost) lost = now;
+        bool exists = false;                         // between worlds there is no player: keep what was found
+        for (int i = 0; i < s_objs; i++) exists |= T[s_obj[i].type].kind == Kind::Local && alive(s_obj[i]);
+        if (!lost || !exists) lost = now;
         if (now - lost > 20000000) { s_have_box = s_have_rot = false; s_cand_for = 0; lost = 0; }  // it was the wrong field
         return;
     }

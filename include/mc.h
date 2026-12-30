@@ -6,7 +6,7 @@
 #include <cstdint>
 #include "platform.h"
 
-#define MC_VERSION  "1.0.0"
+#define MC_VERSION  "1.0.1"
 #define MC_DIR      "/data/KyasHub/"
 #define MC_SITE     "kyas-activate.vincent-holm.workers.dev"
 

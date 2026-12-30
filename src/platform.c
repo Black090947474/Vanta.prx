@@ -620,17 +620,20 @@ static int contains(const uint8_t *p, size_t size, const char *text, size_t len)
 }
 
 /* Any title ID works: the game is recognised by its own strings. */
+/* 1 yes, 0 another game, -1 the executable cannot be read */
 int plat_has_game_strings(void) {
+    int readable = 0;
     static const char *const marks[] = { "minecraft:", "com.mojang" };
     for (int i = 0; i < g_segment_count; i++) {
         uint64_t a = (uint64_t)g_segments[i].address, n = g_segments[i].size;
         if (!is_cpu_readable(a, n))
             continue;
+        readable = 1;
         for (int k = 0; k < 2; k++)
             if (contains((void *)a, n, marks[k], strlen(marks[k])))
                 return 1;
     }
-    return 0;
+    return readable ? 0 : -1;
 }
 
 void mem_module(uint64_t *base, uint64_t *size) {

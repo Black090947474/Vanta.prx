@@ -46,7 +46,7 @@ static void *worker(void *) {
 
     // The game registers its display buffers once, early in boot.
     while (g_running.load() && plat_now_us() - begin < BOOT_US) {
-        if (!module && (module = plat_resolve_module(0)) && !(known = plat_has_game_strings())) return nullptr; // another game
+        if (!module && (module = plat_resolve_module(0)) && !(known = plat_has_game_strings() != 0)) return nullptr; // another game
         const bool hooked = known && plat_hook_registration() > 0;
         sceKernelUsleep(hooked ? 100000 : 10000);
     }

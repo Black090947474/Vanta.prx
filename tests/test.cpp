@@ -192,7 +192,7 @@ int main(int argc, char **argv) {
     heap = (uint8_t *)mmap(nullptr, HEAP, 3, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     for (size_t i = MOD / 2; i < MOD; i++) mod[i] = (uint8_t)rng();
     const uint64_t vt_local = make_type("LocalPlayer"), vt_player = make_type("RemotePlayer"), vt_chest = make_type("ChestBlockActor"),
-                   vt_zombie = make_type("Zombie");
+                   vt_zombie = make_type("Zombie"), vt_server = make_type("ServerPlayer"), vt_hopper = make_type("HopperBlockActor");
     const Actor stale = make_actor(vt_local), me = make_actor(vt_local), other = make_actor(vt_player), zombie = make_actor(vt_zombie);
     Vec3 pos{1200.5f, 64, -830.5f};
     float yaw = 30, pitch = 10;
@@ -280,9 +280,23 @@ int main(int argc, char **argv) {
         config::save(); g_config.range = 0; config::load(); CHECK(g_config.range >= 10 && !g_config.walk);
     }
 
-    // Everything unloaded
-    w64(me.obj, 0); w64(stale.obj, 0); run(200);
+    // The host's late copies must not show every player twice
+    config::defaults();
+    g_config.esp_player = g_config.esp_storage = true;
+    const Actor a1 = make_actor(vt_player), a2 = make_actor(vt_server);
+    place(a1, {pos.x + 5, 64, pos.z}); place(a2, {pos.x + 4, 64, pos.z}); run(200);
+    CHECK(world::count(Kind::Player) == 1);
+    // Far more containers than can be shown: with them switched off the players stay
+    for (int i = 0; i < 1500; i++) { const uint64_t h = put(heap, heap_at, 0x80); w64(h, vt_hopper); }
+    g_config.esp_storage = false;
+    const Actor a3 = make_actor(vt_player); place(a3, {pos.x - 5, 64, pos.z}); run(400);
+    CHECK(world::count(Kind::Player) == 2);
+
+    // Leaving the world for a minute, then another one with a new player object: no new search needed
+    w64(me.obj, 0); w64(stale.obj, 0); run(7500);
     CHECK(!strcmp(world::step(), "waiting for a world"));
+    const Actor again = make_actor(vt_local); place(again, {40, 70, 40}); look(again, 0, 90); run(200);
+    CHECK(!strcmp(world::step(), "ready"));
     printf(fails ? "%d checks failed\n" : "all checks passed\n", fails);
     return fails != 0;
 }
