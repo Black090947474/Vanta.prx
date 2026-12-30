@@ -6,7 +6,7 @@
 #include <cstdint>
 #include "platform.h"
 
-#define MC_VERSION  "1.1.0"
+#define MC_VERSION  "1.2.0"
 #define MC_DIR      "/data/KyasHub/"
 
 namespace mc {
@@ -55,6 +55,7 @@ void snapshot(Snapshot &out);                // any thread
 bool needed();                               // a feature that needs game data is on
 const char *step();                          // what the search is doing or waiting for
 int  count(Kind k);
+bool chest_unknown();                        // chest ESP is on, but no chest was learned yet
 void learn_chest();                          // any thread: the player looks at a chest
 size_t report(char *out, size_t size);
 }

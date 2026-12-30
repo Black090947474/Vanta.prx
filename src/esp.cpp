@@ -163,6 +163,13 @@ void draw(const canvas_t *c) {
         snprintf(t, sizeof(t), "ESP: %s", world::step());
         plate(c, 8 * k, y, t, TEXT);
     }
+    if (world_on() && s.have_view) {
+        int shown = 0;
+        for (int i = 0; i < s.count; i++) shown += enabled(s.e[i].kind) && s.e[i].dist <= (float)g.range;
+        if (world::chest_unknown()) { plate(c, 8 * k, y, "Chests: look at one, then menu, ESP, Learn chest", TEXT); y += 14 * k; }
+        else if (!shown && (g.esp_player || g.esp_chest || g.esp_storage || g.esp_hostile || g.esp_passive || g.esp_item))
+            plate(c, 8 * k, y, "ESP ready, nothing found in range yet", TEXT);
+    }
     if (g.crosshair) {
         draw_fill(c, c->width / 2 - 6 * k, c->height / 2, 12 * k, k, GREEN);
         draw_fill(c, c->width / 2, c->height / 2 - 6 * k, k, 12 * k, GREEN);

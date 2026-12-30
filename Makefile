@@ -48,6 +48,7 @@ test:
 	  src/world.cpp src/pad.cpp src/key.cpp src/menu.cpp src/esp.cpp src/config.cpp -x c src/render.c src/font.c -o $(BUILD)/test
 	$(BUILD)/test
 	$(BUILD)/test plain
+	$(BUILD)/test plain nosize
 
 clean:
 	rm -rf $(BUILD) $(OUT)

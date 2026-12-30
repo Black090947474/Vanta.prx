@@ -132,28 +132,29 @@ static bool box_of(uint32_t rgb, int &x0, int &y0, int &x1, int &y1) {
 }
 
 // The same without any type names: shapes, sticks and one look at a chest.
-static int plain_test() {
+static int plain_test(bool with_size) {
     g_unlocked = true;
     mod  = (uint8_t *)mmap(nullptr, MOD, 3, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     heap = (uint8_t *)mmap(nullptr, HEAP, 3, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     for (size_t i = MOD / 2; i < MOD; i++) mod[i] = (uint8_t)rng();
     auto table = [] { const uint64_t v = put(mod, mod_at, 64); w64(v, (uint64_t)mod + 0x200); return v; };
-    const uint64_t vt_actor = table(), vt_chest = table(), vt_other = table();
+    const uint64_t vt_actor = table(), vt_mob = table(), vt_chest = table(), vt_other = table();
     for (size_t i = 0; i < 4000; i++) { float f[2] = {(float)(rng() % 1000) / 7, (float)(rng() % 90)}; memcpy(heap + 0x100000 + rng() % 0x400000 / 4 * 4, f, 8); }
     heap_at = 0x600000;
     const uint64_t pool = put(heap, heap_at, 64 * 32);    // hitboxes in a row, each with width and height
     int used = 0;
-    auto spawn = [&] {
-        Actor a = make_actor(vt_actor);
+    auto spawn = [&](uint64_t vt) {
+        Actor a = make_actor(vt);
         a.box = pool + (uint64_t)used++ * 32;
         w64(a.obj + OFF_BOX, a.box);
         look(a, 3, (float)(rng() % 300));
         return a;
     };
-    auto put_box = [](const Actor &a, Vec3 p, float w, float h) { place(a, p, w, h); const float s[2] = {w, h}; memcpy((void *)(a.box + 24), s, 8); };
+    auto put_box = [&](const Actor &a, Vec3 p, float w, float h) { place(a, p, w, h); const float s[2] = {with_size ? w : 0, with_size ? h : 0}; memcpy((void *)(a.box + 24), s, 8); };
     Vec3 pos{-812.5f, 70, 2300.5f};
     float yaw = 40, pitch = 5;
-    const Actor me = spawn(), other = spawn(), idle = spawn(), cow = spawn(), zombie = spawn();
+    const Actor me = spawn(vt_actor), other = spawn(vt_mob), idle = spawn(vt_mob), cow = spawn(vt_mob), zombie = spawn(vt_mob);
+    Actor ghost{0, pool + (uint64_t)used++ * 32, 0};      // left over from someone who is gone: no object points to it
     const uint64_t copy = put(heap, heap_at, 32);         // a copy of my box that nothing points to
     std::vector<uint64_t> chests;
     for (int i = 0; i < 5; i++) {
@@ -177,7 +178,8 @@ static int plain_test() {
         put_box(me, pos, 0.6f, 1.8f); look(me, pitch, yaw);
         memcpy((void *)copy, (void *)me.box, 32);
         put_box(other, {pos.x + 5 + sinf((float)t * 0.01f) * 2, 70, 2310}, 0.6f, 1.8f);   // walks all the time
-        put_box(idle, {-800, 70, 2310}, 0.6f, 1.8f);                                      // never moved: may be a leftover
+        put_box(idle, {-800, 70, 2310}, 0.6f, 1.8f);                                      // never moves
+        put_box(ghost, {-795, 70, 2310}, 0.6f, 1.8f);
         put_box(cow, {-805 + sinf((float)t * 0.01f), 70, 2310}, 0.9f, 1.3f);
         put_box(zombie, {-820 + sinf((float)t * 0.01f), 70, 2310}, 0.6f, 1.9f);
         read_pad(0, lx, ly, rx, ry);
@@ -198,23 +200,27 @@ static int plain_test() {
     CHECK(ready >= 0);
     CHECK(length(s.pos - pos) < 0.1f && fabsf(s.yaw - yaw) < 1 && fabsf(s.pitch - pitch) < 1);
     pos = {-812.5f, 70, 2300.5f}; yaw = 0; pitch = 25;    // looking at the chest at -813, 70, 2303
-    for (int i = 0; i < 200; i++) step(128, 128, 128, 128);
-    CHECK(world::count(Kind::Player) == 1 && world::count(Kind::Passive) == 1 && world::count(Kind::Hostile) == 1);
+    for (int i = 0; i < 400; i++) step(128, 128, 128, 128);
+    CHECK(world::count(Kind::Player) == 2 && world::count(Kind::Passive) == 1 && world::count(Kind::Hostile) == 1);
     CHECK(world::count(Kind::Chest) == 0);
     world::learn_chest();
-    for (int i = 0; i < 400; i++) step(128, 128, 128, 128);
+    for (int i = 0; i < 900; i++) step(128, 128, 128, 128);
     world::report(rep, sizeof(rep));
     CHECK(strstr(rep, "off=52"));                         // 0x34
     CHECK(world::count(Kind::Chest) == 5 && !f_chest.empty());
     if (fails) printf("%s", rep);
     shot("/tmp/mc_plain.ppm");
 
+    w64(zombie.obj, 0);                                   // killed: its box stays in memory, the object is gone
+    for (int i = 0; i < 40; i++) step(128, 128, 128, 128);
+    if (!with_size) CHECK(world::count(Kind::Hostile) == 0);
+
     // Another world: a new object, the view is known after a few steps, without looking around
     memset((void *)me.obj, 0, 0x800); memset((void *)me.box, 0, 32); memset((void *)copy, 0, 32);
     world::tick(clock_us += 8000);
     for (int i = 0; i < 50; i++) { clock_us += 200000; read_pad(0); world::tick(clock_us); }
     world::snapshot(s); CHECK(!s.have_view);
-    const Actor again = spawn();
+    const Actor again = spawn(vt_actor);
     for (int i = 0; i < 1500; i++) {
         clock_us += 8000;
         const bool go = i / 125 % 2 == 0;
@@ -228,7 +234,7 @@ static int plain_test() {
 }
 
 int main(int argc, char **argv) {
-    if (argc > 1 && !strcmp(argv[1], "plain")) { config::defaults(); return plain_test(); }
+    if (argc > 1 && !strcmp(argv[1], "plain")) { config::defaults(); return plain_test(argc == 2); }
     const std::string code = argc > 1 ? argv[1] : "";
     config::defaults();
     key::init();
