@@ -26,7 +26,7 @@ public class KyasTest {
         }, new KyasSync.Memory() {
             public String get(String k) { return mem.getOrDefault(k, ""); }
             public void put(String k, String v) { mem.put(k, v); }
-        }, new KyasSync.Screen() { public void say(String s) { said.add(s); } public void installed(String v) { installed.add(v); } });
+        }, new KyasSync.Screen() { public void say(String s) { said.add(s); } public void installed(String v) { installed.add(v); } }, new java.io.File(System.getProperty("java.io.tmpdir")));
     }
     void step() throws Exception { sync.step(ftp, now += 61000); }
     static byte[] seal(byte[] plain, String code, String version) throws Exception {
@@ -35,8 +35,10 @@ public class KyasTest {
         byte[] s = c.doFinal(plain), r = Arrays.copyOf(n, 12 + s.length); System.arraycopy(s, 0, r, 12, s.length); return r;
     }
     void publish(String text, String version, String code) throws Exception {
-        net.put("k.bin", seal(text.getBytes(), code, version));
-        net.put("latest.txt", ("version=" + version + "\nsha256=" + KyasSync.hex(KyasSync.sha(text.getBytes())) + "\nfile=k.bin\n").getBytes());
+        int half = text.length() / 2;
+        net.put("k-00.bin", seal(text.substring(0, half).getBytes(), code, version + "#0/2"));
+        net.put("k-01.bin", seal(text.substring(half).getBytes(), code, version + "#1/2"));
+        net.put("latest2.txt", ("version=" + version + "\nsha256=" + KyasSync.hex(KyasSync.sha(text.getBytes())) + "\nfile=k.bin\nparts=2\n").getBytes());
     }
     String at(String f) { byte[] x = server.files.get(f); return x == null ? null : new String(x, StandardCharsets.UTF_8); }
 
@@ -57,13 +59,20 @@ public class KyasTest {
     @Test public void refusesForeignFiles() throws Exception {
         server.files.put(T, "alt".getBytes());
         publish("boese", "9", "ffffffffffffffffffffffffffffffff"); step(); assertEquals("alt", at(T));
-        publish("neu", "9", CODE); net.put("latest.txt", new String(net.get("latest.txt")).replace("version=9", "version=8").getBytes()); step(); assertEquals("alt", at(T));
-        net.put("latest.txt", "version=1\nsha256=00\nfile=../x\n".getBytes()); step(); assertEquals("alt", at(T));
+        publish("neu", "9", CODE); net.put("latest2.txt", new String(net.get("latest2.txt")).replace("version=9", "version=8").getBytes()); step(); assertEquals("alt", at(T));
+        net.put("latest2.txt", "version=1\nsha256=00\nfile=../x\nparts=1\n".getBytes()); step(); assertEquals("alt", at(T));
         net.clear(); step(); assertEquals("alt", at(T)); assertTrue(installed.isEmpty());
+    }
+    @Test public void partsInTheWrongOrderAreRefused() throws Exception {
+        server.files.put(T, "alt".getBytes());
+        publish("neu!", "9", CODE); byte[] a = net.get("k-00.bin"); net.put("k-00.bin", net.get("k-01.bin")); net.put("k-01.bin", a);
+        step(); assertEquals("alt", at(T));
+        publish("neu!", "9", CODE); net.remove("k-01.bin"); step(); assertEquals("alt", at(T));
+        publish("neu!", "9", CODE); step(); assertEquals("neu!", at(T)); assertEquals("alt", at(T + ".bak"));
     }
     @Test public void sendsChangedStatusOnly() throws Exception {
         step(); assertTrue(posts.get(0).startsWith("Kyas Hub v? no status")); step(); assertEquals(1, posts.size());
-        server.files.put(KyasSync.STATUS, "Kyas Hub v4\nup=1".getBytes()); step(); step(); assertEquals(2, posts.size()); assertTrue(posts.get(1).contains("plugins.ini ----\nmissing\n---- app 1.3"));
+        server.files.put(KyasSync.STATUS, "Kyas Hub v4\nup=1".getBytes()); step(); step(); assertEquals(2, posts.size()); assertTrue(posts.get(1).contains("plugins.ini ----\nmissing\n---- app 1.4"));
     }
     @Test public void offMeansOff() throws Exception { mem.clear(); publish("eins", "1", CODE); step(); assertNull(at(T)); assertTrue(posts.isEmpty()); }
     @Test public void twoCopiesBecomeOne() throws Exception { // the file as it was on the console

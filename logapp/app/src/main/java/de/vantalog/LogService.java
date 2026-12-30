@@ -119,7 +119,7 @@ public final class LogService extends Service {
                         .setContentText("Starte Rocket League neu, dann läuft die neue Version.")
                         .setAutoCancel(true).build());
             }
-        });
+        }, getCacheDir());
     }
 
     private void save(Uri target) {

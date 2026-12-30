@@ -1,7 +1,12 @@
 package de.vantalog.core;
 
 import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
@@ -24,7 +29,7 @@ public final class KyasSync {
     private static final String UPDATES = "https://raw.githubusercontent.com/Black090947474/Kyas-Hub/app/",
             LOGS = "https://kyas-logs.vincent-holm.workers.dev/";
     private static final long CHECK_MS = 60000, RETRY_MS = 60000, LOG_MS = 60000;
-    private static final int MAX_FILE = 64 << 20, MAX_LOG = 80 * 1024;
+    private static final int MAX_PART = 8 << 20, MAX_PARTS = 64, MAX_LOG = 80 * 1024;
 
     public interface Web {
         byte[] get(String url, int max) throws IOException;
@@ -45,10 +50,17 @@ public final class KyasSync {
     private final Web web;
     private final Memory memory;
     private final Screen screen;
+    private final File temp;
     private long nextCheck, nextLog;
     private String lastSent = "", lastProblem = "";
 
-    public KyasSync(Web web, Memory memory, Screen screen) { this.web = web; this.memory = memory; this.screen = screen; }
+    /** dir: a private folder for the file on its way from the web to the console. */
+    public KyasSync(Web web, Memory memory, Screen screen, File dir) {
+        this.web = web;
+        this.memory = memory;
+        this.screen = screen;
+        temp = new File(dir, "kyas_hub.part");
+    }
 
     /** One round. FTP trouble is thrown, so the caller can reconnect; trouble on the web is only shown. */
     public void step(FtpClient ftp, long now) throws IOException {
@@ -78,16 +90,17 @@ public final class KyasSync {
     }
 
     private void update(FtpClient ftp, long now) throws IOException {
-        byte[] file;
         String version, sum;
         try {
-            Map<String, String> m = manifest(new String(web.get(UPDATES + "latest.txt?t=" + now, 4096), StandardCharsets.UTF_8));
+            Map<String, String> m = manifest(new String(web.get(UPDATES + "latest2.txt?t=" + now, 4096), StandardCharsets.UTF_8));
             version = m.get("version");
             sum = m.get("sha256");
             if (sum.equals(memory.get("installed")) && ftp.exists(TARGET)) { setup(ftp); return; }
-            screen.say("Lade Kyas Hub " + version + " …");
-            file = open(web.get(UPDATES + m.get("file"), MAX_FILE), memory.get("code"), version);
-            if (!hex(sha(file)).equals(sum)) throw new IOException("Die Datei passt nicht zur Prüfsumme");
+            if (!sum.equals(sumOf(temp))) { // it may be there already when only the console was away
+                screen.say("Lade Kyas Hub " + version + " …");
+                download(m.get("file"), Integer.parseInt(m.get("parts")), version, sum);
+            }
+            screen.say("Kopiere Kyas Hub " + version + " auf die PS4 …");
         } catch (FtpClient.FtpException e) {
             throw e;
         } catch (GeneralSecurityException e) {
@@ -97,12 +110,43 @@ public final class KyasSync {
             problem("Kein Update geladen: " + e.getMessage());
             return;
         }
-        ftp.replace(TARGET, new ByteArrayInputStream(file), file.length, null);
+        try (InputStream in = new FileInputStream(temp)) { ftp.replace(TARGET, in, temp.length(), null); }
+        temp.delete();
         memory.put("installed", sum);
         lastProblem = "";
         setup(ftp);
         screen.say("Kyas Hub " + version + " ist auf der PS4. Starte Rocket League neu.");
         screen.installed(version);
+    }
+
+    /** Every part is opened on its own, so a big file never has to fit into memory. */
+    private void download(String name, int parts, String version, String sum) throws IOException, GeneralSecurityException {
+        MessageDigest d = MessageDigest.getInstance("SHA-256");
+        boolean done = false;
+        try (OutputStream out = new FileOutputStream(temp)) {
+            for (int i = 0; i < parts; i++) {
+                String file = name.replace(".bin", String.format(Locale.ROOT, "-%02d.bin", i));
+                byte[] plain = open(web.get(UPDATES + file, MAX_PART), memory.get("code"), version + "#" + i + "/" + parts);
+                d.update(plain);
+                out.write(plain);
+                if (parts >= 8 && (i + 1) % (parts / 4) == 0 && i + 1 < parts) screen.say((i + 1) * 100 / parts + " % geladen");
+            }
+            done = true;
+        } finally {
+            if (!done) temp.delete();
+        }
+        if (!hex(d.digest()).equals(sum)) {
+            temp.delete();
+            throw new IOException("Die Datei passt nicht zur Prüfsumme");
+        }
+    }
+
+    private static String sumOf(File f) throws IOException, GeneralSecurityException {
+        if (!f.exists()) return "";
+        MessageDigest d = MessageDigest.getInstance("SHA-256");
+        byte[] b = new byte[65536];
+        try (InputStream in = new FileInputStream(f)) { for (int n; (n = in.read(b)) > 0; ) d.update(b, 0, n); }
+        return hex(d.digest());
     }
 
     /** Only once after switching on, so later changes by hand are respected. */
@@ -118,7 +162,7 @@ public final class KyasSync {
         String status = ftp.exists(STATUS) ? text(ftp, STATUS) : "Kyas Hub v? no status.txt on the console\n";
         if (!status.startsWith("Kyas Hub v")) return;
         String ini = ftp.exists(INI) ? text(ftp, INI) : "missing";
-        String all = status + "\n---- plugins.ini ----\n" + ini + "\n---- app 1.3, installed " + memory.get("installed") + " ----\n" + files(ftp);
+        String all = status + "\n---- plugins.ini ----\n" + ini + "\n---- app 1.4, installed " + memory.get("installed") + " ----\n" + files(ftp);
         if (all.equals(lastSent)) return;
         try {
             String n = web.post(LOGS, all.getBytes(StandardCharsets.UTF_8)).trim();
@@ -158,7 +202,8 @@ public final class KyasSync {
             if (i > 0) m.put(l.substring(0, i).trim(), l.substring(i + 1).trim());
         }
         if (!m.getOrDefault("version", "").matches("[\\w. -]{1,40}") || !m.getOrDefault("sha256", "").matches("[0-9a-f]{64}")
-                || !m.getOrDefault("file", "").matches("[\\w-]{1,60}\\.bin")) throw new IOException("Unlesbare Update-Info");
+                || !m.getOrDefault("file", "").matches("[\\w-]{1,60}\\.bin")
+                || !m.getOrDefault("parts", "").matches("[1-9]\\d?") || Integer.parseInt(m.get("parts")) > MAX_PARTS) throw new IOException("Unlesbare Update-Info");
         return m;
     }
 
