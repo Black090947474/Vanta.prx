@@ -39,6 +39,9 @@ void mem_module(uint64_t *base, uint64_t *size);
 int  mem_next_heap(uint64_t from, mem_region_t *out);
 void mem_self(uint64_t *lo, uint64_t *hi);
 int  mem_write32(uint64_t addr, uint32_t value);
+int  mem_swap64(uint64_t addr, uint64_t expect, uint64_t value);   // 1 when it held `expect` and now holds `value`
+int  mem_read_live(uint64_t addr, void *out, size_t size);         // like mem_read without its cache: any thread
+uint64_t plat_game_base(void);
 int  mem_segments(mem_region_t *out, int max);
 int  mem_read_code(uint64_t addr, void *out, size_t size);
 

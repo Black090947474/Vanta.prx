@@ -5,7 +5,7 @@
 #include <cstdint>
 #include "platform.h"
 
-#define RDR_VERSION "1.1.0"
+#define RDR_VERSION "1.2.0"
 #define RDR_DIR     "/data/KyasHub/"
 #define RDR_DUMP    RDR_DIR "rdr2/"
 
@@ -37,6 +37,24 @@ SlotView slot(int i);
 void     set_frozen(int i, bool on);
 void     remove(int i);
 void     drop_all();                             // worker thread: forget every address
+}
+
+// Money, XP and collectables through the game's own script functions.
+namespace recover {
+struct Build { uint64_t table, wait; struct { uint64_t hash, rva; } pairs[2]; };
+extern Build g_build;
+enum class Job : int { AddMoney, TakeMoney, Xp, Items };   // x: cents | cents | bits health, stamina, Dead Eye | set; y: XP
+enum class Msg : int { Starting, WrongVersion, NoHook, Missing, Ready, Locked, Online, Working, Paused, NoPlayer, Refused, CashFull,
+                       MoneyDone, Scanning, XpNotFound, XpUnclear, XpFull, XpDone, NoSatchel, Giving, ItemsDone };
+static constexpr int SETS = 15, MAX_CASH = 99999999;
+void   request(Job j, int x, int y);                     // controller thread; ignored while busy or locked
+void   tick(uint64_t now);                               // worker thread
+void   disconnect();
+bool   ready();
+Msg    msg();
+const char *set_name(int i);
+void   text(char *out, size_t size);
+size_t report(char *out, size_t size);
 }
 
 // Writes the running game's program to /data in parts, to look up addresses for more features.

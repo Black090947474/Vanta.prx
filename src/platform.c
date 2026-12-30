@@ -685,6 +685,25 @@ int mem_write32(uint64_t addr, uint32_t value) {
     return 1;
 }
 
+int mem_swap64(uint64_t addr, uint64_t expect, uint64_t value) {
+    if ((addr & 7) || !region_has(addr, 8, 3))
+        return 0;
+    return __atomic_compare_exchange_n((uint64_t *)addr, &expect, value, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+}
+
+int mem_read_live(uint64_t addr, void *out, size_t size) {
+    if (!region_has(addr, size, 1))
+        return 0;
+    memcpy(out, (const void *)addr, size);
+    return 1;
+}
+
+/* Load address of the game program, as GoldHEN reports it. */
+uint64_t plat_game_base(void) {
+    const struct proc_info *p = process();
+    return p && p->base_address ? p->base_address : g_plat.module.base;
+}
+
 int mem_segments(mem_region_t *out, int max) {
     int n = 0;
     for (; n < g_segment_count && n < max; n++)

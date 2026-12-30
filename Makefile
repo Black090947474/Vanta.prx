@@ -38,7 +38,7 @@ $(BUILD):
 test:
 	mkdir -p $(BUILD)
 	g++ -std=c++20 -g -O1 -fsanitize=address,undefined -Wall -Itests/stub -Iinclude tests/test.cpp \
-	  src/finder.cpp src/export.cpp src/pad.cpp src/menu.cpp src/config.cpp -x c src/render.c src/font.c -o $(BUILD)/test
+	  src/finder.cpp src/recover.cpp src/export.cpp src/pad.cpp src/menu.cpp src/config.cpp -x c src/render.c src/font.c -o $(BUILD)/test
 	$(BUILD)/test
 
 clean:

@@ -67,6 +67,7 @@ static void write_status() {
     size_t n = (size_t)snprintf(text, sizeof(text), "Kyas RDR " RDR_VERSION "\nallowed=%d psn=0x%08x\nfinder state=%d hits=%d scanned=%d MB\n"
                                 "export state=%d %d of %d MB\n", (int)g_allowed.load(), (unsigned)guard::raw(), (int)finder::state(),
                                 finder::hits(), finder::scanned_mb(), (int)dump::state(), dump::done_mb(), dump::total_mb());
+    n += recover::report(text + n, sizeof(text) - n);
     n += plat_report(text + n, sizeof(text) - n);
     plat_write_file(RDR_DIR "rdr_status.txt", text, n, 0);
 }
@@ -80,6 +81,7 @@ static void *worker(void *) {
     while (g_running.load() && plat_now_us() - begin < BOOT_US) {
         if (!module) module = plat_resolve_module(0) != 0;
         const bool hooked = module && plat_hook_registration() > 0;
+        if (module) recover::tick(plat_now_us());       // scripts loaded before the hook would never call it
         sceKernelUsleep(hooked ? 100000 : 10000);
     }
     if (!module) module = plat_resolve_module(1) != 0;
@@ -115,6 +117,7 @@ static void *worker(void *) {
         if (was_allowed && !allowed) finder::drop_all();
         was_allowed = allowed;
         finder::tick(now);
+        recover::tick(now);
         dump::tick();
         if (finder::state() != last_state) { last_state = finder::state(); menu::revision++; }
 
@@ -161,6 +164,7 @@ PUBLIC int32_t plugin_unload(int32_t, const char **) {
     plat_set_running(0);
     if (s_started) scePthreadJoin(s_thread, nullptr);
     s_started = false;
+    recover::disconnect();
     plat_remove();
     return 0;
 }

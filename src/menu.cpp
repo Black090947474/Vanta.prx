@@ -10,7 +10,7 @@ using finder::Cmd;
 using finder::What;
 std::atomic<int> revision{0};
 
-enum class Type { Toggle, Int, What, Goal, Gift, Digits, Color, Slot, Action };
+enum class Type { Toggle, Int, What, Digits, Color, Slot, Action, Pick };
 struct Row {
     const char *name;
     Type        type;
@@ -26,14 +26,15 @@ static Entry s_now, s_new;                           // written by the pad threa
 static What  s_what = What::Money;
 static const char *const WHATS[] = {"Money", "Ammo", "XP", "Collectable", "Whole number", "Decimal"};
 
-// Recovery tab: ready-made amounts, money in cents
-struct Goal { What what; int gifts[4]; };
-static const Goal GOALS[] = {{What::Money, {100000, 1000000, 5000000, 10000000}},
-                             {What::Xp,    {500, 1000, 5000, 10000}},
-                             {What::Items, {1, 5, 10, 50}}};
-static constexpr int GOAL_COUNT = 3, TAB_RECOVER = 1, TAB_VALUES = 2, TAB_EXPORT = 5;
-static int s_goal, s_gift, s_tab, s_row;
-static What what_now() { return s_tab == TAB_RECOVER ? GOALS[s_goal].what : s_what; }
+// Recover tab
+struct Pick { int at, count; const char *const *names; };
+static const char *const CASH_NAMES[] = {"$100", "$1,000", "$10,000", "$50,000"}, *const XP_NAMES[] = {"50", "100", "500", "1000"};
+static const char *const WHO_NAMES[] = {"All three", "Health", "Stamina", "Dead Eye"};
+static constexpr int CASH[] = {10000, 100000, 1000000, 5000000}, XP[] = {50, 100, 500, 1000}, WHO[] = {7, 1, 2, 4};
+static Pick s_cash{0, 4, CASH_NAMES}, s_who{0, 4, WHO_NAMES}, s_xp{0, 4, XP_NAMES}, s_set{0, recover::SETS, nullptr};
+static constexpr int TAB_FINDER = 0, TAB_RECOVER = 1, TAB_VALUES = 2, TAB_EXPORT = 5;
+static int s_tab, s_row;
+static const char *picked(const Pick &p) { return p.names ? p.names[p.at] : recover::set_name(p.at); }
 
 static int value_of(const Entry &e) {
     int v = 0;
@@ -41,12 +42,15 @@ static int value_of(const Entry &e) {
     return v;
 }
 static void entry_text(const Entry &e, char *out, size_t size) {
-    if (what_now() == What::Money) snprintf(out, size, "$%.6s.%.2s", e.d, e.d + 6);
+    if (s_what == What::Money) snprintf(out, size, "$%.6s.%.2s", e.d, e.d + 6);
     else                       snprintf(out, size, "%s", e.d);
 }
 
-static void send(Cmd c, const Entry &e) { finder::request(c, what_now(), value_of(e)); }
-static void do_give()   { finder::request(Cmd::Set, what_now(), GOALS[s_goal].gifts[s_gift]); }
+static void send(Cmd c, const Entry &e) { finder::request(c, s_what, value_of(e)); }
+static void do_add()    { recover::request(recover::Job::AddMoney, CASH[s_cash.at], 0); }
+static void do_take()   { recover::request(recover::Job::TakeMoney, CASH[s_cash.at], 0); }
+static void do_xp()     { recover::request(recover::Job::Xp, WHO[s_who.at], XP[s_xp.at]); }
+static void do_items()  { recover::request(recover::Job::Items, s_set.at, 0); }
 static void do_search() { send(Cmd::Search, s_now); }
 static void do_up()     { send(Cmd::Up, s_now); }
 static void do_down()   { send(Cmd::Down, s_now); }
@@ -66,6 +70,7 @@ static void do_off() {
 #define TOGGLE(n, f)         {n, Type::Toggle, &g_config.f, 0, 1, nullptr, ""}
 #define INT(n, f, lo, hi, u) {n, Type::Int, &g_config.f, lo, hi, nullptr, u}
 #define ACTION(n, fn)        {n, Type::Action, nullptr, 0, 0, fn, ""}
+#define PICK(n, p)           {n, Type::Pick, &p, 0, 0, nullptr, ""}
 #define SLOT(i)              {"", Type::Slot, nullptr, i, 0, nullptr, ""}
 
 static const Row FINDER[] = {
@@ -81,14 +86,14 @@ static const Row FINDER[] = {
     ACTION("Start over", do_restart),
 };
 static const Row RECOVER[] = {
-    {"What to recover", Type::Goal, nullptr, 0, 0, nullptr, ""},
-    {"Amount right now", Type::Digits, &s_now, 0, 0, nullptr, ""},
-    ACTION("Search", do_search),
-    ACTION("It went up", do_up),
-    ACTION("It went down", do_down),
-    {"New total", Type::Gift, nullptr, 0, 0, nullptr, ""},
-    ACTION("Give it to me", do_give),
-    ACTION("Start over", do_restart),
+    PICK("Money", s_cash),
+    ACTION("Add money", do_add),
+    ACTION("Take money away", do_take),
+    PICK("XP for", s_who),
+    PICK("XP amount", s_xp),
+    ACTION("Add XP", do_xp),
+    PICK("Collectables", s_set),
+    ACTION("Give collectables", do_items),
 };
 static const Row VALUES[] = {SLOT(0), SLOT(1), SLOT(2), SLOT(3), SLOT(4), SLOT(5), ACTION("Forget all", do_clear)};
 static const Row CONTROLS[] = {
@@ -122,13 +127,7 @@ static void format(const Row &r, char *out, size_t size) {
     case Type::Toggle: snprintf(out, size, "%s", *(bool *)r.value ? "ON" : "OFF"); break;
     case Type::Int:    snprintf(out, size, "%d%s", *(int *)r.value, r.unit); break;
     case Type::What:   snprintf(out, size, "%s", WHATS[(int)s_what]); break;
-    case Type::Goal:   snprintf(out, size, "%s", WHATS[(int)GOALS[s_goal].what]); break;
-    case Type::Gift: {
-        const int v = GOALS[s_goal].gifts[s_gift];
-        if (what_now() == What::Money) snprintf(out, size, "$%d", v / 100);
-        else snprintf(out, size, "%d", v);
-        break;
-    }
+    case Type::Pick:   snprintf(out, size, "%s", picked(*(Pick *)r.value)); break;
     case Type::Digits: entry_text(*(Entry *)r.value, out, size); break;
     case Type::Color:  snprintf(out, size, "%d", *(int *)r.value + 1); break;
     case Type::Slot: {
@@ -180,8 +179,7 @@ static void change(const Row &r, int dir) {
         break;
     }
     case Type::What:   s_what = (What)(((int)s_what + dir + (int)What::Count) % (int)What::Count); break;
-    case Type::Goal:   s_goal = (s_goal + dir + GOAL_COUNT) % GOAL_COUNT; break;
-    case Type::Gift:   s_gift = (s_gift + dir + 4) % 4; break;
+    case Type::Pick:   { Pick &p = *(Pick *)r.value; p.at = (p.at + dir + p.count) % p.count; break; }
     case Type::Digits: { Entry &e = *(Entry *)r.value; e.at = (e.at + dir + DIGITS) % DIGITS; break; }
     case Type::Color:  *(int *)r.value = (*(int *)r.value + dir + r.hi + 1) % (r.hi + 1); break;
     case Type::Slot:   finder::set_frozen(r.lo, !finder::slot(r.lo).frozen); break;
@@ -233,7 +231,8 @@ void row_text(char *out, size_t size) {
     const Row &r = t.rows[s_row];
     format(r, v, sizeof(v));
     label(r, l, sizeof(l));
-    if (s_tab <= TAB_RECOVER) finder_text(info, sizeof(info));
+    if (s_tab == TAB_FINDER) finder_text(info, sizeof(info));
+    if (s_tab == TAB_RECOVER) recover::text(info, sizeof(info));
     if (s_tab == TAB_EXPORT) export_text(info, sizeof(info));
     char at[16] = "";
     if (r.type == Type::Digits) snprintf(at, sizeof(at), "  digit %d", ((Entry *)r.value)->at + 1);
@@ -261,6 +260,9 @@ static void draw_status(const canvas_t *c, int x, int y) {
     snprintf(b, sizeof(b), "PSN:        %.40s", guard::text());                                  put(ok ? TEXT : RED);
     snprintf(b, sizeof(b), "Controller: %s", plat_pad_hooked() ? "connected" : "not found");     put(plat_pad_hooked() ? GREEN : RED);
     snprintf(b, sizeof(b), "Drawing:    %.40s", plat_overlay_status());                          put(TEXT);
+    char t[64];
+    recover::text(t, sizeof(t));
+    snprintf(b, sizeof(b), "Recover:    %.60s", t);                                              put(recover::ready() ? GREEN : TEXT);
     y += 6 * c->scale;
     snprintf(b, sizeof(b), "Problems? Send " RDR_DIR "rdr_status.txt");                          put(DIM);
 }
@@ -269,7 +271,7 @@ static void draw_digits(const canvas_t *c, const Entry &e, int right, int y, uin
     char v[32];
     entry_text(e, v, sizeof(v));
     const int x = right - (int)strlen(v) * char_w(c);
-    const int at = what_now() == What::Money ? e.at + 1 + (e.at >= 6) : e.at;       // "$" in front, "." after six digits
+    const int at = s_what == What::Money ? e.at + 1 + (e.at >= 6) : e.at;       // "$" in front, "." after six digits
     draw_text(c, x, y, v, col);
     draw_fill(c, x + at * char_w(c), y + 8 * c->scale, 5 * c->scale, c->scale, accent);
 }
@@ -313,7 +315,8 @@ void draw(const canvas_t *c) {
     if (!open) {
         draw_text(c, x + 9 * s, ry + 4 * s, guard::text(), RED);
     } else if (tab <= TAB_RECOVER) {
-        finder_text(info, sizeof(info));
+        if (tab == TAB_RECOVER) recover::text(info, sizeof(info));
+        else finder_text(info, sizeof(info));
         draw_text(c, x + 9 * s, ry + 4 * s, info, accent);
     } else if (tab == TAB_EXPORT) {
         export_text(info, sizeof(info));

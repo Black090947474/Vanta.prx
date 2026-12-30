@@ -19,12 +19,20 @@ Signing in while playing switches everything off.
 ## Tabs
 
 - **Finder**: finds a number you can see in the game (money, ammo) and sets or freezes it. No addresses are built in.
-- **Recover**: money, XP and collectable counts with ready-made amounts, written once, using the same search.
+- **Recover**: adds money, XP (health, stamina, Dead Eye), cigarette cards, talismans and trinkets with one press.
+  It calls the game's own script functions and also refuses to run while the game reports an online session.
 - **Values**: the frozen values. They have to be found again after every start of the game.
 - **Control**: rapid fire, run and gallop by holding X, auto walk, anti AFK (default controls).
 - **Screen**: crosshair, frame rate, list of active features, menu color.
 - **Export**: writes the running game program to `/data/KyasHub/rdr2/`, to look up addresses for more features.
 - **Status**: also written to `/data/KyasHub/rdr_status.txt`.
+
+## Where the addresses come from
+
+The Recover tab needs the game's script function table. Its position and the three functions used to recognise the game
+version were read from "Tuberculosis Mods" by Dreddsy (`rdr2_menu.sprx`); none of that menu's code is included. On any
+other game version the tab says so and changes nothing. Function names and hashes: alloc8or's RDR3 native database.
+Do not run both menus at once.
 
 ## Build
 
