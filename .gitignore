@@ -1,0 +1,22 @@
+# Build output
+*.sprx
+*.oelf
+*.elf
+*.prx
+*.o
+*.d
+build/
+obj/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Archives
+*.zip
