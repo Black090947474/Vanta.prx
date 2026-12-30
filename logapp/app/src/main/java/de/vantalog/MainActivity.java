@@ -26,6 +26,7 @@ import android.widget.ListView;
 import android.widget.TextView;
 import android.widget.Toast;
 import de.vantalog.core.FtpClient;
+import de.vantalog.core.KyasSync;
 import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
@@ -45,7 +46,7 @@ public final class MainActivity extends Activity {
     private Prefs prefs;
     private EditText host, port;
     private TextView state, drive, path, work;
-    private Button connect, tabLog, tabFiles;
+    private Button connect, kyas, tabLog, tabFiles;
     private View logPage, filePage;
     private ListView logList;
     private List<String> lines = new ArrayList<>();
@@ -126,6 +127,8 @@ public final class MainActivity extends Activity {
 
         connect = button("Verbinden", v -> toggle());
         root.addView(connect, full());
+        kyas = button("", v -> kyas());
+        root.addView(kyas, full());
         state = text("", 14, DIM);
         root.addView(state);
 
@@ -177,6 +180,7 @@ public final class MainActivity extends Activity {
 
     private void refresh() {
         connect.setText(LogStore.running ? "Trennen" : "Verbinden");
+        kyas.setText(prefs.kyas("on").equals("1") ? "Kyas-Automatik ist an" : "Kyas-Automatik einschalten");
         state.setText(LogStore.state);
         drive.setText(prefs.target() == null ? "Noch keine Drive-Datei gewählt" : LogStore.drive.isEmpty() ? "Drive-Datei gewählt" : LogStore.drive);
         lines = LogStore.copy();
@@ -197,6 +201,36 @@ public final class MainActivity extends Activity {
     private void toggle() {
         if (LogStore.running) { LogService.stop(this); return; }
         if (readServer()) LogService.start(this);
+    }
+
+    private void kyas() {
+        if (prefs.kyas("on").equals("1")) {
+            new AlertDialog.Builder(this).setTitle("Kyas-Automatik ausschalten?")
+                    .setMessage("Es kommen keine Updates mehr und es wird kein Log mehr geschickt. Kyas Hub kommt aus der plugins.ini raus, und die Bots, die die App dort ausgeschaltet hat, sind wieder an.")
+                    .setNegativeButton("Abbrechen", null)
+                    .setPositiveButton("Ausschalten", (d, w) -> { prefs.kyas("on", ""); prefs.kyas("setup", "off"); run(); }).show();
+            return;
+        }
+        EditText code = field("Code", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        code.setText(prefs.kyas("code"));
+        new AlertDialog.Builder(this).setTitle("Kyas-Automatik einschalten").setView(code)
+                .setMessage("Solange die App verbunden ist, macht sie das von selbst:\n\n"
+                        + "• neue Versionen von Kyas Hub auf die PS4 kopieren\n"
+                        + "• einmal: Kyas Hub in die plugins.ini eintragen und VantaRL dort ausschalten. Das Original bleibt als .bak\n"
+                        + "• Status von Kyas Hub und die plugins.ini an deinen Log-Server schicken\n\nFüg hier deinen Code ein:")
+                .setNegativeButton("Abbrechen", null)
+                .setPositiveButton("Einschalten", (d, w) -> {
+                    if (!KyasSync.validCode(code.getText().toString())) { toast("Der Code stimmt nicht. Er hat 32 Zeichen."); return; }
+                    prefs.kyas("code", KyasSync.tidy(code.getText().toString()));
+                    prefs.kyas("setup", "on");
+                    prefs.kyas("on", "1");
+                    run();
+                }).show();
+    }
+
+    private void run() {
+        if (!LogStore.running && readServer()) LogService.start(this);
+        refresh();
     }
 
     // ---- Dateien ----

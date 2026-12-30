@@ -12,6 +12,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.IBinder;
 import de.vantalog.core.FtpClient;
+import de.vantalog.core.KyasSync;
 import de.vantalog.core.LogTail;
 import java.io.IOException;
 import java.io.OutputStream;
@@ -69,6 +70,7 @@ public final class LogService extends Service {
         Prefs prefs = new Prefs(this);
         LogTail tail = new LogTail(Prefs.DEFAULT_LOG);
         long lastSave = 0;
+        KyasSync kyas = kyas(prefs);
         while (!stop) {
             LogStore.state("Verbinde mit " + prefs.host() + " …");
             try (FtpClient ftp = new FtpClient(prefs.host(), prefs.port())) {
@@ -79,8 +81,9 @@ public final class LogService extends Service {
                         LogStore.state("Verbunden");
                     } catch (FtpClient.FtpException e) {
                         if (e.code != 550) throw e;
-                        LogStore.state("Verbunden, aber noch kein vanta.log da");
+                        LogStore.state(prefs.kyas("on").equals("1") ? "Verbunden" : "Verbunden, aber noch kein vanta.log da");
                     }
+                    kyas.step(ftp, System.currentTimeMillis());
                     if (System.currentTimeMillis() - lastSave > SAVE_MS) {
                         save(prefs.target());
                         lastSave = System.currentTimeMillis();
@@ -99,6 +102,24 @@ public final class LogService extends Service {
         save(prefs.target());
         LogStore.running = false;
         LogStore.state("Gestoppt");
+    }
+
+    private KyasSync kyas(Prefs prefs) {
+        return new KyasSync(new HttpWeb(), new KyasSync.Memory() {
+            @Override public String get(String key) { return prefs.kyas(key); }
+            @Override public void put(String key, String value) { prefs.kyas(key, value); }
+        }, new KyasSync.Screen() {
+            @Override public void say(String text) { LogStore.add(java.util.List.of("[kyas] " + text)); }
+            @Override public void installed(String version) {
+                NotificationManager m = getSystemService(NotificationManager.class);
+                m.createNotificationChannel(new NotificationChannel("kyas", "Kyas-Hub-Updates", NotificationManager.IMPORTANCE_DEFAULT));
+                m.notify(2, new Notification.Builder(LogService.this, "kyas")
+                        .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                        .setContentTitle("Kyas Hub " + version + " ist auf der PS4")
+                        .setContentText("Starte Rocket League neu, dann läuft die neue Version.")
+                        .setAutoCancel(true).build());
+            }
+        });
     }
 
     private void save(Uri target) {

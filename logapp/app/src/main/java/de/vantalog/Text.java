@@ -20,6 +20,7 @@ final class Text {
         String s = line.toLowerCase(java.util.Locale.ROOT);
         if (s.contains("fail") || s.contains("abort") || s.contains("error") || s.contains("mismatch") || s.contains("truncated") || s.contains("bad vqh8")) return 0xFFFF7B7B;
         if (s.contains("match live") || s.contains("first action") || s.contains("first inject") || s.contains("ready:")) return 0xFF7BE0A0;
+        if (s.startsWith("[kyas]")) return s.contains("nicht") || s.contains("kein ") ? 0xFFFF7B7B : 0xFFFF7AC8;
         if (s.contains("boost")) return 0xFFFFC46B;
         if (s.contains("[bot]")) return 0xFF9FB0FF;
         return 0xFFC9CDD8;
