@@ -60,7 +60,8 @@ public final class KyasSync {
         if (!memory.get("on").equals("1")) return;
         if (now >= nextCheck) {
             nextCheck = now + CHECK_MS;
-            update(ftp);
+            onlyOne(ftp);
+            update(ftp, now);
         }
         if (now >= nextLog) {
             nextLog = now + LOG_MS;
@@ -68,11 +69,19 @@ public final class KyasSync {
         }
     }
 
-    private void update(FtpClient ftp) throws IOException {
+    private void onlyOne(FtpClient ftp) throws IOException {
+        if (!ftp.exists(INI)) return;
+        String old = text(ftp, INI), fresh = PluginsIni.single(old, TARGET);
+        if (fresh.equals(old)) return;
+        write(ftp, INI, fresh);
+        screen.say("Kyas Hub stand doppelt in der plugins.ini, jetzt nur noch einmal. Starte Rocket League neu.");
+    }
+
+    private void update(FtpClient ftp, long now) throws IOException {
         byte[] file;
         String version, sum;
         try {
-            Map<String, String> m = manifest(new String(web.get(UPDATES + "latest.txt", 4096), StandardCharsets.UTF_8));
+            Map<String, String> m = manifest(new String(web.get(UPDATES + "latest.txt?t=" + now, 4096), StandardCharsets.UTF_8));
             version = m.get("version");
             sum = m.get("sha256");
             if (sum.equals(memory.get("installed")) && ftp.exists(TARGET)) { setup(ftp); return; }
@@ -109,7 +118,7 @@ public final class KyasSync {
         String status = ftp.exists(STATUS) ? text(ftp, STATUS) : "Kyas Hub v? no status.txt on the console\n";
         if (!status.startsWith("Kyas Hub v")) return;
         String ini = ftp.exists(INI) ? text(ftp, INI) : "missing";
-        String all = status + "\n---- plugins.ini ----\n" + ini;
+        String all = status + "\n---- plugins.ini ----\n" + ini + "\n---- app 1.3, installed " + memory.get("installed") + " ----\n" + files(ftp);
         if (all.equals(lastSent)) return;
         try {
             String n = web.post(LOGS, all.getBytes(StandardCharsets.UTF_8)).trim();
@@ -118,6 +127,14 @@ public final class KyasSync {
         } catch (IOException e) {
             problem("Kyas-Log nicht geschickt: " + e.getMessage());
         }
+    }
+
+    private static String files(FtpClient ftp) {
+        StringBuilder s = new StringBuilder();
+        try {
+            for (FtpClient.Entry e : ftp.list("/data/GoldHEN/plugins")) if (s.length() < 4000) s.append(e.name).append(' ').append(e.size).append('\n');
+        } catch (IOException e) { s.append(e.getMessage()); }
+        return s.toString();
     }
 
     private void problem(String text) {

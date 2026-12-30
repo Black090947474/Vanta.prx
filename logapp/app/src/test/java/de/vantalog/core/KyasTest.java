@@ -21,7 +21,7 @@ public class KyasTest {
     @After public void down() throws Exception { ftp.close(); server.close(); }
     void fresh() {
         sync = new KyasSync(new KyasSync.Web() {
-            public byte[] get(String u, int max) throws IOException { byte[] b = net.get(u.substring(u.lastIndexOf('/') + 1)); if (b == null) throw new IOException("404"); return b; }
+            public byte[] get(String u, int max) throws IOException { byte[] b = net.get(u.substring(u.lastIndexOf('/') + 1).replaceAll("\\?.*", "")); if (b == null) throw new IOException("404"); return b; }
             public String post(String u, byte[] b) { posts.add(new String(b, StandardCharsets.UTF_8)); return posts.size() + "\n"; }
         }, new KyasSync.Memory() {
             public String get(String k) { return mem.getOrDefault(k, ""); }
@@ -63,9 +63,16 @@ public class KyasTest {
     }
     @Test public void sendsChangedStatusOnly() throws Exception {
         step(); assertTrue(posts.get(0).startsWith("Kyas Hub v? no status")); step(); assertEquals(1, posts.size());
-        server.files.put(KyasSync.STATUS, "Kyas Hub v4\nup=1".getBytes()); step(); step(); assertEquals(2, posts.size()); assertTrue(posts.get(1).contains("plugins.ini ----\nmissing"));
+        server.files.put(KyasSync.STATUS, "Kyas Hub v4\nup=1".getBytes()); step(); step(); assertEquals(2, posts.size()); assertTrue(posts.get(1).contains("plugins.ini ----\nmissing\n---- app 1.3"));
     }
     @Test public void offMeansOff() throws Exception { mem.clear(); publish("eins", "1", CODE); step(); assertNull(at(T)); assertTrue(posts.isEmpty()); }
+    @Test public void twoCopiesBecomeOne() throws Exception { // the file as it was on the console
+        String a = "[settings]\r\nshow_load_notification=true\r\n\r\n[default]\r\n" + T + "\r\ncomment=GoldHEN Plugins\r\n\r\n[CUSA07669]\r\n/data/GoldHEN/plugins/weedware.prx\r\n\r\n[CUSA01433]\r\n/data/GoldHEN/plugins/kyasHub.sprx\r\n";
+        String b = a.replace("/data/GoldHEN/plugins/kyasHub", ";#kyas /data/GoldHEN/plugins/kyasHub");
+        mem.put("setup", ""); server.files.put(KyasSync.INI, a.getBytes()); step(); assertEquals(b, at(KyasSync.INI)); step(); assertEquals(b, at(KyasSync.INI));
+        assertEquals(b, PluginsIni.single(b, T)); assertEquals("[default]\n" + T + "\n;#kyas " + T + "\n", PluginsIni.single("[default]\n" + T + "\n" + T + "\n", T));
+        assertEquals("[x]\n" + V + "\n", PluginsIni.single("[x]\n" + V + "\n", T)); String only = "[x]\n/a/kyasHub.sprx\n"; assertEquals(only, PluginsIni.single(only, T));
+    }
     @Test public void iniSections() {
         assertEquals("[default]\n" + T + "\n", PluginsIni.on("", T));
         String a = "; notes\r\n[default]\r\n/x/a.prx\r\n[CUSA01433]\r\n" + V + "\r\n/x/kyas_hub_test.sprx\r\n";

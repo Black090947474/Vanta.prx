@@ -12,11 +12,36 @@ public final class PluginsIni {
 
     private PluginsIni() { }
 
-    private static boolean otherBot(String line, String target) {
+    private static String name(String line, String target) {
         String s = line.trim().toLowerCase(Locale.ROOT);
-        if (s.isEmpty() || s.startsWith(";") || s.startsWith("#") || s.startsWith("[") || s.equals(target.toLowerCase(Locale.ROOT))) return false;
-        String name = s.substring(s.lastIndexOf('/') + 1);
-        return name.contains("vantarl") || name.contains("skybot") || name.startsWith("kyas_hub");
+        if (s.isEmpty() || s.startsWith(";") || s.startsWith("#") || s.startsWith("[") || s.equals(target.toLowerCase(Locale.ROOT))) return "";
+        return s.substring(s.lastIndexOf('/') + 1).replaceAll("[^a-z0-9]", "");
+    }
+
+    private static boolean kyasCopy(String line, String target) { return name(line, target).startsWith("kyashub"); }
+
+    private static boolean otherBot(String line, String target) {
+        String n = name(line, target);
+        return n.contains("vantarl") || n.contains("skybot") || n.startsWith("kyashub");
+    }
+
+    /** Kyas Hub under two names, or twice in the list, stops the game while it starts: only one stays on. */
+    public static String single(String text, String target) {
+        List<String> lines = split(text);
+        boolean there = false, changed = false;
+        for (String l : lines) there |= l.trim().equalsIgnoreCase(target);
+        if (!there) return text;
+        there = false;
+        for (int i = 0; i < lines.size(); i++) {
+            boolean own = lines.get(i).trim().equalsIgnoreCase(target);
+            if (kyasCopy(lines.get(i), target) || (own && there)) {
+                lines.set(i, OFF + lines.get(i));
+                changed = true;
+            }
+            there |= own;
+        }
+        String end = text.contains("\r\n") ? "\r\n" : "\n";
+        return changed ? String.join(end, lines) + end : text;
     }
 
     /** Switches other bots off and the target on, in the same section. Everything else stays as it is. */
