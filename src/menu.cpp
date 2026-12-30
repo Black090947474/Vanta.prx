@@ -10,7 +10,7 @@ using finder::Cmd;
 using finder::What;
 std::atomic<int> revision{0};
 
-enum class Type { Toggle, Int, What, Digits, Color, Slot, Action };
+enum class Type { Toggle, Int, What, Goal, Gift, Digits, Color, Slot, Action };
 struct Row {
     const char *name;
     Type        type;
@@ -24,7 +24,16 @@ static constexpr int DIGITS = 8;
 struct Entry { char d[DIGITS + 1] = "00000000"; int at = DIGITS - 1; };
 static Entry s_now, s_new;                           // written by the pad thread only
 static What  s_what = What::Money;
-static const char *const WHATS[] = {"Money", "Ammo", "Whole number", "Decimal"};
+static const char *const WHATS[] = {"Money", "Ammo", "XP", "Collectable", "Whole number", "Decimal"};
+
+// Recovery tab: ready-made amounts, money in cents
+struct Goal { What what; int gifts[4]; };
+static const Goal GOALS[] = {{What::Money, {100000, 1000000, 5000000, 10000000}},
+                             {What::Xp,    {500, 1000, 5000, 10000}},
+                             {What::Items, {1, 5, 10, 50}}};
+static constexpr int GOAL_COUNT = 3, TAB_RECOVER = 1, TAB_VALUES = 2, TAB_EXPORT = 5;
+static int s_goal, s_gift, s_tab, s_row;
+static What what_now() { return s_tab == TAB_RECOVER ? GOALS[s_goal].what : s_what; }
 
 static int value_of(const Entry &e) {
     int v = 0;
@@ -32,11 +41,12 @@ static int value_of(const Entry &e) {
     return v;
 }
 static void entry_text(const Entry &e, char *out, size_t size) {
-    if (s_what == What::Money) snprintf(out, size, "$%.6s.%.2s", e.d, e.d + 6);
+    if (what_now() == What::Money) snprintf(out, size, "$%.6s.%.2s", e.d, e.d + 6);
     else                       snprintf(out, size, "%s", e.d);
 }
 
-static void send(Cmd c, const Entry &e) { finder::request(c, s_what, value_of(e)); }
+static void send(Cmd c, const Entry &e) { finder::request(c, what_now(), value_of(e)); }
+static void do_give()   { finder::request(Cmd::Set, what_now(), GOALS[s_goal].gifts[s_gift]); }
 static void do_search() { send(Cmd::Search, s_now); }
 static void do_up()     { send(Cmd::Up, s_now); }
 static void do_down()   { send(Cmd::Down, s_now); }
@@ -70,6 +80,16 @@ static const Row FINDER[] = {
     ACTION("Set and freeze", do_freeze),
     ACTION("Start over", do_restart),
 };
+static const Row RECOVER[] = {
+    {"What to recover", Type::Goal, nullptr, 0, 0, nullptr, ""},
+    {"Amount right now", Type::Digits, &s_now, 0, 0, nullptr, ""},
+    ACTION("Search", do_search),
+    ACTION("It went up", do_up),
+    ACTION("It went down", do_down),
+    {"New total", Type::Gift, nullptr, 0, 0, nullptr, ""},
+    ACTION("Give it to me", do_give),
+    ACTION("Start over", do_restart),
+};
 static const Row VALUES[] = {SLOT(0), SLOT(1), SLOT(2), SLOT(3), SLOT(4), SLOT(5), ACTION("Forget all", do_clear)};
 static const Row CONTROLS[] = {
     TOGGLE("Rapid fire (hold R2)", rapid),
@@ -90,11 +110,10 @@ static const Row SCREEN[] = {
 static const Row EXPORT[] = {ACTION("Export the game program", dump::request)};
 struct Tab { const char *name; const Row *rows; int count; bool locked; };
 #define N(a) (int)(sizeof(a) / sizeof(Row))
-static const Tab TABS[] = {{"Finder", FINDER, N(FINDER), true}, {"Values", VALUES, N(VALUES), true},
+static const Tab TABS[] = {{"Finder", FINDER, N(FINDER), true}, {"Recover", RECOVER, N(RECOVER), true}, {"Values", VALUES, N(VALUES), true},
                            {"Control", CONTROLS, N(CONTROLS), true}, {"Screen", SCREEN, N(SCREEN), true},
                            {"Export", EXPORT, N(EXPORT), false}, {"Status", nullptr, 0, false}};
-static constexpr int TAB_COUNT = 6;
-static int s_tab, s_row;
+static constexpr int TAB_COUNT = 7;
 
 static bool usable(const Tab &t) { return !t.locked || g_allowed.load(); }
 
@@ -103,6 +122,13 @@ static void format(const Row &r, char *out, size_t size) {
     case Type::Toggle: snprintf(out, size, "%s", *(bool *)r.value ? "ON" : "OFF"); break;
     case Type::Int:    snprintf(out, size, "%d%s", *(int *)r.value, r.unit); break;
     case Type::What:   snprintf(out, size, "%s", WHATS[(int)s_what]); break;
+    case Type::Goal:   snprintf(out, size, "%s", WHATS[(int)GOALS[s_goal].what]); break;
+    case Type::Gift: {
+        const int v = GOALS[s_goal].gifts[s_gift];
+        if (what_now() == What::Money) snprintf(out, size, "$%d", v / 100);
+        else snprintf(out, size, "%d", v);
+        break;
+    }
     case Type::Digits: entry_text(*(Entry *)r.value, out, size); break;
     case Type::Color:  snprintf(out, size, "%d", *(int *)r.value + 1); break;
     case Type::Slot: {
@@ -130,7 +156,7 @@ static void finder_text(char *out, size_t size) {
     case finder::State::Set:      snprintf(out, size, "Done. See the Values tab."); break;
     case finder::State::Failed:   snprintf(out, size, "Not written: narrow down again (or slots full)."); break;
     case finder::State::Ready:
-        if (n <= finder::MAX_PLACES) snprintf(out, size, "%d place%s. Enter the new amount and set it.", n, n == 1 ? "" : "s");
+        if (n <= finder::MAX_PLACES) snprintf(out, size, "%d place%s. Pick the new amount and set it.", n, n == 1 ? "" : "s");
         else snprintf(out, size, "%d places. Change it in the game, search again.", n);
         break;
     default: snprintf(out, size, "Enter the amount you see and press Search."); break;
@@ -154,6 +180,8 @@ static void change(const Row &r, int dir) {
         break;
     }
     case Type::What:   s_what = (What)(((int)s_what + dir + (int)What::Count) % (int)What::Count); break;
+    case Type::Goal:   s_goal = (s_goal + dir + GOAL_COUNT) % GOAL_COUNT; break;
+    case Type::Gift:   s_gift = (s_gift + dir + 4) % 4; break;
     case Type::Digits: { Entry &e = *(Entry *)r.value; e.at = (e.at + dir + DIGITS) % DIGITS; break; }
     case Type::Color:  *(int *)r.value = (*(int *)r.value + dir + r.hi + 1) % (r.hi + 1); break;
     case Type::Slot:   finder::set_frozen(r.lo, !finder::slot(r.lo).frozen); break;
@@ -205,8 +233,8 @@ void row_text(char *out, size_t size) {
     const Row &r = t.rows[s_row];
     format(r, v, sizeof(v));
     label(r, l, sizeof(l));
-    if (s_tab == 0) finder_text(info, sizeof(info));
-    if (s_tab == 4) export_text(info, sizeof(info));
+    if (s_tab <= TAB_RECOVER) finder_text(info, sizeof(info));
+    if (s_tab == TAB_EXPORT) export_text(info, sizeof(info));
     char at[16] = "";
     if (r.type == Type::Digits) snprintf(at, sizeof(at), "  digit %d", ((Entry *)r.value)->at + 1);
     snprintf(out, size, "Kyas RDR [%s]\n%s: %s%s\n%s", t.name, l, usable(t) ? v : "LOCKED", at, usable(t) ? info : guard::text());
@@ -241,7 +269,7 @@ static void draw_digits(const canvas_t *c, const Entry &e, int right, int y, uin
     char v[32];
     entry_text(e, v, sizeof(v));
     const int x = right - (int)strlen(v) * char_w(c);
-    const int at = s_what == What::Money ? e.at + 1 + (e.at >= 6) : e.at;       // "$" in front, "." after six digits
+    const int at = what_now() == What::Money ? e.at + 1 + (e.at >= 6) : e.at;       // "$" in front, "." after six digits
     draw_text(c, x, y, v, col);
     draw_fill(c, x + at * char_w(c), y + 8 * c->scale, 5 * c->scale, c->scale, accent);
 }
@@ -260,7 +288,7 @@ void draw(const canvas_t *c) {
     const int tw = w / TAB_COUNT;
     for (int i = 0; i < TAB_COUNT; i++) {
         draw_fill(c, x + i * tw, y + 18 * s, tw, 15 * s, i == tab ? accent : ROW);
-        draw_text(c, x + i * tw + 6 * s, y + 22 * s, TABS[i].name, i == tab ? HEAD : TEXT);
+        draw_text(c, x + i * tw + 3 * s, y + 22 * s, TABS[i].name, i == tab ? HEAD : TEXT);
     }
     draw_fill(c, x, y + 33 * s, w, h - 33 * s, BG);
 
@@ -284,10 +312,10 @@ void draw(const canvas_t *c) {
     }
     if (!open) {
         draw_text(c, x + 9 * s, ry + 4 * s, guard::text(), RED);
-    } else if (tab == 0) {
+    } else if (tab <= TAB_RECOVER) {
         finder_text(info, sizeof(info));
         draw_text(c, x + 9 * s, ry + 4 * s, info, accent);
-    } else if (tab == 4) {
+    } else if (tab == TAB_EXPORT) {
         export_text(info, sizeof(info));
         draw_text(c, x + 9 * s, ry + 4 * s, info, accent);
         draw_text(c, x + 9 * s, ry + 22 * s, "Writes the program into " RDR_DUMP, DIM);
@@ -295,7 +323,7 @@ void draw(const canvas_t *c) {
     }
     const bool digits = t.count && t.rows[row].type == Type::Digits;
     draw_text(c, x + 6 * s, y + h - 11 * s, digits ? "Left/right: digit  X: +1  Square: -1  O: close"
-                                          : tab == 1 ? "X: freeze on/off  Square: forget  O: close"
+                                          : tab == TAB_VALUES ? "X: freeze on/off  Square: forget  O: close"
                                                      : "D-pad: change  X: select  L1/R1: tab  O: close", DIM);
 }
 

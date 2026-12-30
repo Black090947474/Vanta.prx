@@ -181,7 +181,7 @@ int main() {
     press(ORBIS_PAD_BUTTON_DOWN); press(ORBIS_PAD_BUTTON_DOWN); press(ORBIS_PAD_BUTTON_CROSS); finder::tick(clock_us);
     CHECK(at(real[0]) == 9999900 && finder::slot(0).frozen);
     g_config.fps = g_config.list = true;
-    const char *names[] = {"values", "control", "screen", "export", "status"};
+    const char *names[] = {"recover", "values", "control", "screen", "export", "status"};
     char text[256];
     for (const char *n : names) {
         press(ORBIS_PAD_BUTTON_R1);
@@ -190,6 +190,29 @@ int main() {
         CHECK(strlen(text) > 10);
     }
     press(ORBIS_PAD_BUTTON_R1); g_allowed.store(false); shot("build/locked.ppm"); g_allowed.store(true);
+    press(ORBIS_PAD_BUTTON_R1);
+    // recovery: XP, with a second place that does not follow, then the 1000 preset
+    press(ORBIS_PAD_BUTTON_RIGHT);
+    at(7000000) = at(7100000) = 12345;
+    for (int i = 0; i < 7; i++) press(ORBIS_PAD_BUTTON_DOWN);
+    press(ORBIS_PAD_BUTTON_CROSS); finder::tick(clock_us);                         // start over
+    for (int i = 0; i < 3; i++) press(ORBIS_PAD_BUTTON_DOWN);
+    press(ORBIS_PAD_BUTTON_CROSS); finder::tick(clock_us);
+    CHECK(finder::hits() == 2);
+    at(7000000) = 12400;
+    press(ORBIS_PAD_BUTTON_DOWN); press(ORBIS_PAD_BUTTON_CROSS); finder::tick(clock_us);
+    CHECK(finder::hits() == 1);
+    press(ORBIS_PAD_BUTTON_DOWN); press(ORBIS_PAD_BUTTON_DOWN); press(ORBIS_PAD_BUTTON_RIGHT); shot("build/recover_xp.ppm");
+    press(ORBIS_PAD_BUTTON_UP); press(ORBIS_PAD_BUTTON_UP); press(ORBIS_PAD_BUTTON_UP); press(ORBIS_PAD_BUTTON_UP); press(ORBIS_PAD_BUTTON_UP);
+    press(ORBIS_PAD_BUTTON_LEFT);                                                 // XP was found, money must not be written there
+    for (int i = 0; i < 6; i++) press(ORBIS_PAD_BUTTON_DOWN);
+    press(ORBIS_PAD_BUTTON_CROSS); finder::tick(clock_us);
+    CHECK(finder::state() == State::Failed && at(7000000) == 12400);
+    for (int i = 0; i < 6; i++) press(ORBIS_PAD_BUTTON_UP);
+    press(ORBIS_PAD_BUTTON_RIGHT);
+    for (int i = 0; i < 6; i++) press(ORBIS_PAD_BUTTON_DOWN);
+    press(ORBIS_PAD_BUTTON_CROSS); finder::tick(clock_us);
+    CHECK(at(7000000) == 1000 && at(7100000) == 12345 && !finder::slot(1).frozen);
     press(ORBIS_PAD_BUTTON_R1); press(ORBIS_PAD_BUTTON_SQUARE); finder::tick(clock_us);
     CHECK(!finder::slot(0).used);
     press(ORBIS_PAD_BUTTON_CIRCLE); CHECK(!g_menu_open.load());

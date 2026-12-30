@@ -116,11 +116,11 @@ static void narrow(Cmd c, int want) {
     finish(State::Ready);
 }
 
-static void set(int value, bool freeze) {
+static void set(What what, int value, bool freeze) {
     Slot *s = nullptr;
     for (Slot &x : s_slot)
         if (!s && !x.used.load()) s = &x;
-    if (!s || !s_count || s_count > MAX_PLACES) { s_state.store(State::Failed); return; }
+    if (!s || what != s_kind || !s_count || s_count > MAX_PLACES) { s_state.store(State::Failed); return; }
     const uint32_t bits = as_bits(s_kind, value);
     s->what = s_kind;
     s->value = value;
@@ -172,8 +172,8 @@ void tick(uint64_t) {
         switch (c) {
         case Cmd::Search: s_count && w == s_kind ? narrow(c, v) : search_all(w, v); break;
         case Cmd::Up: case Cmd::Down: case Cmd::Same: narrow(c, v); break;
-        case Cmd::Set:    set(v, false); break;
-        case Cmd::Freeze: set(v, true); break;
+        case Cmd::Set:    set(w, v, false); break;
+        case Cmd::Freeze: set(w, v, true); break;
         default:          s_count = 0; s_hits.store(0); s_state.store(State::Empty); break;
         }
     } else if (q) s_request.store(0);

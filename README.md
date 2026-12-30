@@ -19,6 +19,7 @@ Signing in while playing switches everything off.
 ## Tabs
 
 - **Finder**: finds a number you can see in the game (money, ammo) and sets or freezes it. No addresses are built in.
+- **Recover**: money, XP and collectable counts with ready-made amounts, written once, using the same search.
 - **Values**: the frozen values. They have to be found again after every start of the game.
 - **Control**: rapid fire, run and gallop by holding X, auto walk, anti AFK (default controls).
 - **Screen**: crosshair, frame rate, list of active features, menu color.

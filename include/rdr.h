@@ -5,7 +5,7 @@
 #include <cstdint>
 #include "platform.h"
 
-#define RDR_VERSION "1.0.0"
+#define RDR_VERSION "1.1.0"
 #define RDR_DIR     "/data/KyasHub/"
 #define RDR_DUMP    RDR_DIR "rdr2/"
 
@@ -20,7 +20,7 @@ struct Config {
 
 // Finds values the player can see, without any address known in advance. All work runs on the worker thread.
 namespace finder {
-enum class What : int { Money, Ammo, Number, Decimal, Count };     // Money is counted in cents
+enum class What : int { Money, Ammo, Xp, Items, Number, Decimal, Count };     // Money is counted in cents
 enum class Cmd : int { None, Search, Up, Down, Same, Set, Freeze, Reset };
 enum class State : int { Empty, Busy, Ready, TooMany, NotFound, Set, Failed };
 
