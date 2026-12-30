@@ -54,7 +54,6 @@ static int s_objs;
 struct Ref { uint32_t off; bool ptr; };       // field at `off`, or behind the pointer at `off`
 static Ref  s_box;      static bool s_have_box;
 static Ref  s_rot;      static bool s_have_rot;
-static bool s_learning;                       // looking for the chest the player looks at
 static int  s_block = -1;                     // offset of the block position
 
 static Snapshot         s_out, s_new;
@@ -232,6 +231,7 @@ static void note_hot(uint64_t a) {
     else s_hot[replace++ % MAX_HOT] = a;
 }
 
+static bool chest_busy();
 static void scan_heap(int chunks) {
     static mem_region_t r;
     s_vt_lo = UINT64_MAX; s_vt_hi = 0;
@@ -478,6 +478,8 @@ static void trail() {
 
 #include "plain.inc"
 
+static bool chest_busy() { return s_learn == Learn::Voting || s_learn == Learn::Checking; }
+
 void tick(uint64_t now) {
     static uint64_t next_prune, next_search, lost;
     if (!needed()) {
@@ -495,7 +497,7 @@ void tick(uint64_t now) {
     }
     if (s_step != Step::Objects) { find_types(); return; }
 
-    scan_heap(s_passes && (!s_plain || s_have_rot) && !s_learning ? 64 : 256);   // 1 MB per tick, 4 MB while searching
+    scan_heap(s_passes && (!s_plain || s_have_rot) && !chest_busy() ? 64 : 256);   // 1 MB per tick, 4 MB while searching
     scan_hot(8);
     if (now >= next_prune) { next_prune = now + 500000; prune(); }
 

@@ -143,8 +143,17 @@ static int plain_test(bool with_size) {
     heap_at = 0x600000;
     const uint64_t pool = put(heap, heap_at, 64 * 32);    // hitboxes in a row, each with width and height
     int used = 0;
-    auto spawn = [&](uint64_t vt) {
+    // Two kinds of string objects: 16 byte buffer or pointer in the same place, as the game's library might do it
+    auto name = [&](const Actor &a, const char *id) {
+        const std::string t = std::string("minecraft:") + id + "<>";
+        const uint64_t at = a.obj + 0x120;
+        memset((void *)at, 0, 16);
+        if (t.size() < 16) memcpy((void *)at, t.c_str(), t.size() + 1);
+        else { const uint64_t h = put(heap, heap_at, 64); memcpy((void *)h, t.c_str(), t.size() + 1); w64(at, h); }
+    };
+    auto spawn = [&](uint64_t vt, const char *id) {
         Actor a = make_actor(vt);
+        name(a, id);
         a.box = pool + (uint64_t)used++ * 32;
         w64(a.obj + OFF_BOX, a.box);
         look(a, 3, (float)(rng() % 300));
@@ -153,7 +162,8 @@ static int plain_test(bool with_size) {
     auto put_box = [&](const Actor &a, Vec3 p, float w, float h) { place(a, p, w, h); const float s[2] = {with_size ? w : 0, with_size ? h : 0}; memcpy((void *)(a.box + 24), s, 8); };
     Vec3 pos{-812.5f, 70, 2300.5f};
     float yaw = 40, pitch = 5;
-    const Actor me = spawn(vt_actor), other = spawn(vt_mob), idle = spawn(vt_mob), cow = spawn(vt_mob), zombie = spawn(vt_mob);
+    const Actor me = spawn(vt_actor, "player"), other = spawn(vt_mob, "player"), idle = spawn(vt_mob, "player"), cow = spawn(vt_mob, "cow"),
+                zombie = spawn(vt_mob, "zombie_villager"), creeper = spawn(vt_mob, "creeper");
     Actor ghost{0, pool + (uint64_t)used++ * 32, 0};      // left over from someone who is gone: no object points to it
     const uint64_t copy = put(heap, heap_at, 32);         // a copy of my box that nothing points to
     std::vector<uint64_t> chests;
@@ -167,6 +177,12 @@ static int plain_test(bool with_size) {
     }
     const uint64_t behind = put(heap, heap_at, 0x100); w64(behind, vt_other);
     const int32_t bp[3] = {-813, 70, 2305}; memcpy((void *)(behind + 0x10), bp, 12);
+
+    // What fooled 1.2.0: objects that keep my own block, and the block I look at
+    const uint64_t vt_track = table(), vt_look = table();
+    const uint64_t track = put(heap, heap_at, 0x80), looked = put(heap, heap_at, 0x80);
+    w64(track, vt_track); w64(looked, vt_look);
+    bool facing = false;
 
     g_config.esp_player = g_config.esp_chest = g_config.esp_hostile = g_config.esp_passive = true;
     int t = 0;
@@ -182,6 +198,9 @@ static int plain_test(bool with_size) {
         put_box(ghost, {-795, 70, 2310}, 0.6f, 1.8f);
         put_box(cow, {-805 + sinf((float)t * 0.01f), 70, 2310}, 0.9f, 1.3f);
         put_box(zombie, {-820 + sinf((float)t * 0.01f), 70, 2310}, 0.6f, 1.9f);
+        put_box(creeper, {-825 + sinf((float)t * 0.01f), 70, 2310}, 0.6f, 1.8f);
+        const int32_t mine[3] = {(int)floorf(pos.x), (int)floorf(pos.y), (int)floorf(pos.z)}, seen[3] = {-813, 70, facing ? 2303 : 2290};
+        memcpy((void *)(track + 0x18), mine, 12); memcpy((void *)(looked + 0x18), seen, 12);
         read_pad(0, lx, ly, rx, ry);
         world::tick(clock_us);
     };
@@ -201,10 +220,20 @@ static int plain_test(bool with_size) {
     CHECK(length(s.pos - pos) < 0.1f && fabsf(s.yaw - yaw) < 1 && fabsf(s.pitch - pitch) < 1);
     pos = {-812.5f, 70, 2300.5f}; yaw = 0; pitch = 25;    // looking at the chest at -813, 70, 2303
     for (int i = 0; i < 400; i++) step(128, 128, 128, 128);
-    CHECK(world::count(Kind::Player) == 2 && world::count(Kind::Passive) == 1 && world::count(Kind::Hostile) == 1);
+    CHECK(world::count(Kind::Player) == 2 && world::count(Kind::Passive) == 1 && world::count(Kind::Hostile) == 2);
+    world::snapshot(s);
+    int named = 0;
+    for (int i = 0; i < s.count; i++) named += !strcmp(s.e[i].name, "Creeper") || !strcmp(s.e[i].name, "Zombie villager") || !strcmp(s.e[i].name, "Cow");
+    CHECK(named == 3);
     CHECK(world::count(Kind::Chest) == 0);
+    facing = true;
     world::learn_chest();
-    for (int i = 0; i < 900; i++) step(128, 128, 128, 128);
+    for (int i = 0; i < 600; i++) step(128, 128, 128, 128);
+    CHECK(strstr(world::chest_hint(), "walk") && world::count(Kind::Chest) == 0);
+    facing = false;
+    for (int i = 0; i < 150; i++) step(128, 255, 128, 128);     // walk away
+    for (int i = 0; i < 700; i++) step(128, 128, 128, 128);
+    CHECK(!world::chest_hint());
     world::report(rep, sizeof(rep));
     CHECK(strstr(rep, "off=52"));                         // 0x34
     CHECK(world::count(Kind::Chest) == 5 && !f_chest.empty());
@@ -213,14 +242,14 @@ static int plain_test(bool with_size) {
 
     w64(zombie.obj, 0);                                   // killed: its box stays in memory, the object is gone
     for (int i = 0; i < 40; i++) step(128, 128, 128, 128);
-    if (!with_size) CHECK(world::count(Kind::Hostile) == 0);
+    if (!with_size) CHECK(world::count(Kind::Hostile) == 1);
 
     // Another world: a new object, the view is known after a few steps, without looking around
     memset((void *)me.obj, 0, 0x800); memset((void *)me.box, 0, 32); memset((void *)copy, 0, 32);
     world::tick(clock_us += 8000);
     for (int i = 0; i < 50; i++) { clock_us += 200000; read_pad(0); world::tick(clock_us); }
     world::snapshot(s); CHECK(!s.have_view);
-    const Actor again = spawn(vt_actor);
+    const Actor again = spawn(vt_actor, "player");
     for (int i = 0; i < 1500; i++) {
         clock_us += 8000;
         const bool go = i / 125 % 2 == 0;

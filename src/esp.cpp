@@ -91,8 +91,8 @@ static void entity(const canvas_t *c, const View &v, const Entity &e) {
         draw_line(c, v.w / 2, v.h - 1, x, y, col);
     }
     if (g_config.labels && seen) {
-        char t[32];
-        snprintf(t, sizeof(t), "%s %dm", name(e.kind), (int)(e.dist + 0.5f));
+        char t[40];
+        snprintf(t, sizeof(t), "%s %dm", e.name[0] ? e.name : name(e.kind), (int)(e.dist + 0.5f));
         draw_text(c, (x0 + x1 - (int)strlen(t) * char_w(c)) / 2, y0 - char_h(c) - c->scale, t, col);
     }
 }
@@ -166,7 +166,7 @@ void draw(const canvas_t *c) {
     if (world_on() && s.have_view) {
         int shown = 0;
         for (int i = 0; i < s.count; i++) shown += enabled(s.e[i].kind) && s.e[i].dist <= (float)g.range;
-        if (world::chest_unknown()) { plate(c, 8 * k, y, "Chests: look at one, then menu, ESP, Learn chest", TEXT); y += 14 * k; }
+        if (const char *hint = world::chest_hint()) { plate(c, 8 * k, y, hint, TEXT); y += 14 * k; }
         else if (!shown && (g.esp_player || g.esp_chest || g.esp_storage || g.esp_hostile || g.esp_passive || g.esp_item))
             plate(c, 8 * k, y, "ESP ready, nothing found in range yet", TEXT);
     }

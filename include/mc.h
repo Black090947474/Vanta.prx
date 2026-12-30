@@ -6,7 +6,7 @@
 #include <cstdint>
 #include "platform.h"
 
-#define MC_VERSION  "1.2.0"
+#define MC_VERSION  "1.3.0"
 #define MC_DIR      "/data/KyasHub/"
 
 namespace mc {
@@ -34,7 +34,7 @@ struct Config {
 };
 
 enum class Kind : uint8_t { Local, Player, Hostile, Passive, Item, Chest, Storage };
-struct Entity { Kind kind; Box box; float dist; };
+struct Entity { Kind kind = Kind::Player; Box box; float dist = 0; char name[20] = ""; };
 
 static constexpr int MAX_ENTITIES = 384, MAX_TRAIL = 256;
 struct Snapshot {
@@ -55,7 +55,7 @@ void snapshot(Snapshot &out);                // any thread
 bool needed();                               // a feature that needs game data is on
 const char *step();                          // what the search is doing or waiting for
 int  count(Kind k);
-bool chest_unknown();                        // chest ESP is on, but no chest was learned yet
+const char *chest_hint();                    // what to do so that chests show, or nullptr
 void learn_chest();                          // any thread: the player looks at a chest
 size_t report(char *out, size_t size);
 }
