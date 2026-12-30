@@ -6,7 +6,9 @@
 //  4. The view is the pair of angles that follows the right stick and rests when it rests.
 //  5. A container's position is the integer triple that is near the player in all of them.
 //
-// This needs a game built with C++ type information. If it was not, step 1 says so.
+// If the game has no type names, "plain" mode finds the same things by shape: every entity's hitbox is
+// followed by its own width and height, the own one is the one that walks when the left stick is pushed,
+// the view sits next to a pointer to that hitbox, and a chest is learned once by looking at one.
 // The game's memory is only read, never written.
 #include "mc.h"
 #include <cstdio>
@@ -34,12 +36,15 @@ static constexpr size_t CHUNK = 0x4000;
 static constexpr int SERVER_PLAYER = 2;             // the host's second, slightly late copy of every player
 static_assert(TYPES > SERVER_PLAYER);
 
-enum class Step { Wait, Names, Infos, Tables, Objects, Failed };
+enum class Step { Wait, Names, Infos, Tables, Objects };
 static Step        s_step = Step::Wait;
 static std::atomic<const char *> s_text{"off, no feature needs it"};
 static uint64_t    s_base, s_size, s_at;      // main module, scan position
 static uint8_t     s_buf[CHUNK + 64];
-static uint64_t    s_passes, s_scanned, s_pass_bytes;
+static uint64_t    s_passes, s_scanned, s_pass_bytes, s_unread;
+static int         s_locked;                         // mappings of the game that stay unreadable
+static bool        s_plain;                          // working without type names
+static const char *s_why = "";                       // why
 
 struct Obj { uint64_t addr; int type; };
 static constexpr int MAX_OBJ = 1024;
@@ -49,6 +54,7 @@ static int s_objs;
 struct Ref { uint32_t off; bool ptr; };       // field at `off`, or behind the pointer at `off`
 static Ref  s_box;      static bool s_have_box;
 static Ref  s_rot;      static bool s_have_rot;
+static bool s_learning;                       // looking for the chest the player looks at
 static int  s_block = -1;                     // offset of the block position
 
 static Snapshot         s_out, s_new;
@@ -92,7 +98,7 @@ template <class F> static bool pass(int chunks, F f) {
             if (left > CHUNK && mem_read(s_at + n, s_buf + n, left - n < 64 ? (size_t)(left - n) : 64))
                 avail += left - n < 64 ? (size_t)(left - n) : 64;
             f(s_at, n, avail);
-        }
+        } else s_unread += n;
         s_at += n;
     }
     return false;
@@ -120,21 +126,29 @@ template <class F> static void match_slots(uint64_t Type::*from, uint64_t a, siz
     }
 }
 
-static void fail(const char *why) { s_step = Step::Failed; s_text.store(why); }
+static void load_chest();
+static void go_plain(const char *why) {
+    for (Type &t : T) t.str = t.info = t.vtable = 0;
+    s_plain = true;
+    s_why = why;
+    s_step = Step::Objects;
+    s_at = 0;
+    load_chest();
+}
 
 static void find_types() {
     const int slice = 256;                          // 4 MB per tick
     if (s_step == Step::Names) {
         s_text.store("searching the game's type names");
         if (!pass(slice, match_names)) return;
-        if (!known(&Type::str)) return fail("this game build has no type names");
+        if (!known(&Type::str)) return go_plain(s_unread > s_size / 4 ? "the PS4 does not let the plugin read the game" : "no type names in this build");
         s_step = Step::Infos; s_at = s_base;
     } else if (s_step == Step::Infos) {
         s_text.store("searching type information");
         if (!pass(slice, [](uint64_t a, size_t n, size_t) {
                 match_slots(&Type::str, a, n, [](Type &t, uint64_t slot) { if (!t.info) t.info = slot - 8; });
             })) return;
-        if (!known(&Type::info)) return fail("type names found, but no type information");
+        if (!known(&Type::info)) return go_plain("type names, but no type information");
         s_step = Step::Tables; s_at = s_base;
     } else if (s_step == Step::Tables) {
         s_text.store("searching vtables");
@@ -144,7 +158,7 @@ static void find_types() {
                     if (!t.vtable && rd(slot - 8, top) && !top && rd(slot + 8, fn) && in_module(fn)) t.vtable = slot + 8;
                 });
             })) return;
-        if (!T[0].vtable) return fail("the player type was not found");
+        if (!T[0].vtable) return go_plain("no player type");
         s_step = Step::Objects; s_at = 0;
     }
 }
@@ -187,10 +201,13 @@ static void prune() {
 
 static uint64_t s_vt_lo, s_vt_hi;
 
+static bool scan_plain(uint64_t a, size_t n, size_t avail);
+
 static bool scan_chunk(uint64_t a, size_t n) {
     bool hit = false;
     mem_cache_reset();                               // the game may free memory at any time
     if (!mem_read(a, s_buf, n)) return false;
+    if (s_plain) hit = scan_plain(a, n, n + (n == CHUNK && mem_read(a + n, s_buf + n, 32) ? 32 : 0));
     for (size_t i = 0; i + 8 <= n; i += 8) {
         uint64_t v;
         memcpy(&v, s_buf + i, 8);
@@ -294,8 +311,8 @@ static uint64_t local_player(uint64_t now, Box &box) {
     return best;
 }
 
-struct Cand { Ref f; float pitch, yaw; int16_t yaw_ok, pitch_ok, bad; };
-static constexpr int MAX_CAND = 600;
+struct Cand { uint64_t base; Ref f; float pitch, yaw; int16_t yaw_ok, pitch_ok, bad; };
+static constexpr int MAX_CAND = 8000;
 static Cand s_cand[MAX_CAND];
 static int  s_cands;
 static uint64_t s_cand_for;
@@ -312,7 +329,8 @@ static bool read_rot(uint64_t obj, Ref f, float &pitch, float &yaw) {
 }
 
 // Samples ten times a second. The stick must have been in the same state for the whole interval.
-static void find_view(uint64_t obj, uint64_t now) {
+// `id` names the player: a new one starts the search again. Returns the object the view belongs to.
+static uint64_t find_view(const uint64_t *bases, int base_count, uint64_t id, uint64_t now) {
     static uint64_t next, begun;
     static int hold_x, hold_y, same_x, same_y;
     static uint64_t rest;
@@ -324,20 +342,22 @@ static void find_view(uint64_t obj, uint64_t now) {
     if (x != hold_x) { hold_x = x; same_x = 0; }
     if (y != hold_y) { hold_y = y; same_y = 0; }
 
-    if (obj != s_cand_for || (s_cands == 0 && now - begun > 2000000)) {
-        s_cand_for = obj;
+    if (id != s_cand_for || (s_cands == 0 && now - begun > 2000000)) {
+        s_cand_for = id;
         s_cands = 0;
         begun = now;
-        for (int ptr = 1; ptr >= 0; ptr--)
-            for (uint32_t off = 8; off < OBJ_SPAN && s_cands < MAX_CAND; off += ptr ? 8 : 4) {
-                const Ref f{off, ptr != 0};
-                float p, w;
-                if (read_rot(obj, f, p, w) && (fabsf(p) > 1e-4f || fabsf(w) > 1e-4f)) s_cand[s_cands++] = {f, p, w, 0, 0, 0};
-            }
+        for (int b = 0; b < base_count; b++)
+            for (int ptr = 1; ptr >= 0; ptr--)
+                for (uint32_t off = 8; off < OBJ_SPAN && s_cands < MAX_CAND; off += ptr ? 8 : 4) {
+                    const Ref f{off, ptr != 0};
+                    float p, w;
+                    if (read_rot(bases[b], f, p, w) && (fabsf(p) > 1e-4f || fabsf(w) > 1e-4f))
+                        s_cand[s_cands++] = {bases[b], f, p, w, 0, 0, 0};
+                }
         next = now + 100000;
-        return;
+        return 0;
     }
-    if (now < next) return;
+    if (now < next) return 0;
     next = now + 100000;
     same_x++;
     same_y++;
@@ -345,7 +365,7 @@ static void find_view(uint64_t obj, uint64_t now) {
     for (int i = 0; i < s_cands; i++) {
         Cand c = s_cand[i];
         float p, w;
-        if (!read_rot(obj, c.f, p, w)) continue;
+        if (!read_rot(c.base, c.f, p, w)) continue;
         const float dy = turn(w, c.yaw), dp = p - c.pitch;
         c.yaw = w;
         c.pitch = p;
@@ -365,10 +385,10 @@ static void find_view(uint64_t obj, uint64_t now) {
         if (c.yaw_ok >= 8 && c.pitch_ok >= 5 && (!best || c.yaw_ok + c.pitch_ok - 2 * c.bad > best->yaw_ok + best->pitch_ok - 2 * best->bad))
             best = &c;
     }
-    if (best) {
-        s_rot = best->f;
-        s_have_rot = true;
-    }
+    if (!best) return 0;
+    s_rot = best->f;
+    s_have_rot = true;
+    return best->base;
 }
 
 static bool block_near(const int32_t p[3], Vec3 me, float range) {
@@ -423,6 +443,7 @@ static bool duplicate(const Entity &e) {
     return false;
 }
 
+static void put_plain(int n[7]);
 static void collect() {
     int n[7] = {};
     s_new.count = 0;
@@ -443,6 +464,7 @@ static void collect() {
         n[(int)e.kind]++;
         s_new.e[s_new.count++] = e;
     }
+    if (s_plain) put_plain(n);
     for (int i = 0; i < 7; i++) s_counts[i].store(n[i]);
 }
 
@@ -454,25 +476,30 @@ static void trail() {
     if (s_new.trail_count < MAX_TRAIL) s_new.trail_count++;
 }
 
+#include "plain.inc"
+
 void tick(uint64_t now) {
     static uint64_t next_prune, next_search, lost;
     if (!needed()) {
         if (s_new.have_pos || s_new.count) { s_new = {}; publish(); }
-        if (s_step != Step::Failed) s_text.store("off, no feature needs it");
+        s_text.store("off, no feature needs it");
         return;
     }
-    if (s_step == Step::Failed) return;
     if (s_step == Step::Wait) {
         mem_module(&s_base, &s_size);
         if (!s_size) return;
+        s_locked = mem_make_readable(s_base, s_size);
+        mem_cache_reset();
         s_at = s_base;
         s_step = Step::Names;
     }
     if (s_step != Step::Objects) { find_types(); return; }
 
-    scan_heap(s_passes ? 64 : 256);                  // 1 MB per tick, 4 MB until the first pass is done
+    scan_heap(s_passes && (!s_plain || s_have_rot) && !s_learning ? 64 : 256);   // 1 MB per tick, 4 MB while searching
     scan_hot(8);
     if (now >= next_prune) { next_prune = now + 500000; prune(); }
+
+    if (s_plain) { tick_plain(now); return; }
 
     const bool search = now >= next_search;
     if (search) next_search = now + 1000000;
@@ -496,7 +523,7 @@ void tick(uint64_t now) {
     s_new.have_pos = true;
     s_new.pos = foot(me);
     s_new.eye = {s_new.pos.x, s_new.pos.y + (me.hi.y - me.lo.y) * 0.9f, s_new.pos.z};
-    if (!s_have_rot) find_view(obj, now);
+    if (!s_have_rot) find_view(&obj, 1, obj, now);
     s_new.have_view = s_have_rot && read_rot(obj, s_rot, s_new.pitch, s_new.yaw);
     if (s_block < 0 && search && s_passes) find_block(s_new.pos);
     collect();
@@ -518,6 +545,8 @@ size_t report(char *out, size_t size) {
         ADD("type %s: name=0x%lx info=0x%lx vtable=0x%lx objects=%d\n", t.name, (unsigned long)(t.str ? t.str - s_base : 0),
             (unsigned long)(t.info ? t.info - s_base : 0), (unsigned long)(t.vtable ? t.vtable - s_base : 0), t.objects);
     }
+    ADD("module: size=0x%lx unread=0x%lx locked=%d\nplain=%d %s\n", (unsigned long)s_size, (unsigned long)s_unread, s_locked, s_plain, s_why);
+    if (s_plain) n = report_plain(out, n, size);
 #undef ADD
     return n < size ? n : size - 1;
 }

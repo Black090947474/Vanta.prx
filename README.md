@@ -4,8 +4,9 @@ GoldHEN plugin for Minecraft (Bedrock) on PS4: a drawn menu in the style of Kyas
 
 ## Status
 
-Compiled and tested on a PC against a fake game (`make test`). **Not confirmed on a console yet.**
-Drawing and controller code are the ones Kyas Hub uses.
+Loads on a console, and the menu and activation run there. ESP is **not confirmed on a console yet**: the
+first tester's game reported no type names, which 1.1.0 is meant to work without. `make test` checks both
+ways of searching against a fake game.
 
 | Tab | Features |
 |---|---|
@@ -23,8 +24,10 @@ and trail need game data.
 
 No offsets are hardcoded. `src/world.cpp` looks for C++ type names in the running game, follows them
 to the vtables and finds the objects on the heap. The hitbox field is recognised by the size of a
-standing player, the view by following the right stick. The game's memory is only read. If the
-game was built without type names, ESP cannot work this way; the Status tab then says so.
+standing player, the view by following the right stick. The game's memory is only read.
+
+Without type names (`src/plain.inc`) hitboxes are recognised by the width and height stored behind them,
+the own one by walking, the view by looking around. A chest is learned once: ESP tab, Learn chest.
 
 ## Install
 

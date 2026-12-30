@@ -36,6 +36,7 @@ void mem_cache_reset(void);              // forget which pages were readable
 int  mem_regions(mem_region_t *out, int max);  // data regions of the main module
 
 void mem_module(uint64_t *base, uint64_t *size);
+int  mem_make_readable(uint64_t addr, uint64_t size);   // execute-only code; returns how many mappings stay unreadable
 int  mem_next_heap(uint64_t from, mem_region_t *out);
 
 int      plat_resolve_module(int allow_fallback);

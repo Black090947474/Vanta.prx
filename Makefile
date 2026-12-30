@@ -28,7 +28,7 @@ $(OUT): $(OBJS)
 $(BUILD)/%.c.o: src/%.c $(wildcard include/*.h) | $(BUILD)
 	clang $(FLAGS) $(CINC) -c -o $@ $<
 
-$(BUILD)/%.cpp.o: src/%.cpp $(wildcard include/*.h) | $(BUILD)
+$(BUILD)/%.cpp.o: src/%.cpp $(wildcard include/*.h src/*.inc) | $(BUILD)
 	clang++ $(FLAGS) $(CXXF) $(CINC) -c -o $@ $<
 
 $(BUILD):
@@ -47,6 +47,7 @@ test:
 	g++ -std=c++20 -g -O1 -fsanitize=address,undefined -Wall -Itests/stub -Iinclude -I$(BUILD)/t tests/test.cpp \
 	  src/world.cpp src/pad.cpp src/key.cpp src/menu.cpp src/esp.cpp src/config.cpp -x c src/render.c src/font.c -o $(BUILD)/test
 	$(BUILD)/test
+	$(BUILD)/test plain
 
 clean:
 	rm -rf $(BUILD) $(OUT)

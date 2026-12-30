@@ -641,6 +641,27 @@ void mem_module(uint64_t *base, uint64_t *size) {
     *size = g_plat.module.size;
 }
 
+int mem_make_readable(uint64_t addr, uint64_t size) {
+    uint64_t end = addr + size;
+    int bad = 0;
+    for (int i = 0; i < 4096 && addr < end; i++) {
+        kquery_t q;
+        memset(&q, 0, sizeof(q));
+        if (KQUERY(addr, 0, &q, sizeof(q)) != 0 || (uint64_t)q.end_addr <= addr) {
+            addr = (addr & ~0x3FFFull) + 0x4000;
+            continue;
+        }
+        uint64_t stop = (uint64_t)q.end_addr < end ? (uint64_t)q.end_addr : end;
+        if (!(q.prot & 1)) {
+            uint64_t lo = addr & ~0x3FFFull, hi = (stop + 0x3FFF) & ~0x3FFFull;
+            if (sceKernelMprotect((void *)lo, hi - lo, q.prot | 1) != 0 || !region_has(addr, stop - addr, 1))
+                bad++;
+        }
+        addr = stop;
+    }
+    return bad;
+}
+
 /* Next mapping at or after `from` that the game can write and the CPU reads quickly.
  * Write-combined GPU memory (type 3) holds textures and is very slow to read. */
 int mem_next_heap(uint64_t from, mem_region_t *out) {

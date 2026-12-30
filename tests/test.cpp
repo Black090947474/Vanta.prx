@@ -42,12 +42,14 @@ int plat_console_id(uint8_t o[16]) { for (int i = 0; i < 16; i++) o[i] = (uint8_
 void plat_notify(const char *) {}
 int plat_pad_hooked(void) { return 1; }
 const char *plat_overlay_status(void) { return "active"; }
+static std::vector<uint8_t> f_chest;
+int mem_make_readable(uint64_t, uint64_t) { return 0; }
 int plat_write_file(const char *p, const void *d, size_t n, int) {
-    (strstr(p, "code") ? f_code : f_cfg).assign((const uint8_t *)d, (const uint8_t *)d + n);
+    (strstr(p, "code") ? f_code : strstr(p, "chest") ? f_chest : f_cfg).assign((const uint8_t *)d, (const uint8_t *)d + n);
     return 1;
 }
 long plat_read_file(const char *p, void *d, size_t n) {
-    auto &f = strstr(p, "code") ? f_code : f_cfg;
+    auto &f = strstr(p, "code") ? f_code : strstr(p, "chest") ? f_chest : f_cfg;
     if (f.empty()) return -1;
     const size_t k = f.size() < n ? f.size() : n;
     memcpy(d, f.data(), k);
@@ -129,7 +131,104 @@ static bool box_of(uint32_t rgb, int &x0, int &y0, int &x1, int &y1) {
     return x1 >= 0;
 }
 
+// The same without any type names: shapes, sticks and one look at a chest.
+static int plain_test() {
+    g_unlocked = true;
+    mod  = (uint8_t *)mmap(nullptr, MOD, 3, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    heap = (uint8_t *)mmap(nullptr, HEAP, 3, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    for (size_t i = MOD / 2; i < MOD; i++) mod[i] = (uint8_t)rng();
+    auto table = [] { const uint64_t v = put(mod, mod_at, 64); w64(v, (uint64_t)mod + 0x200); return v; };
+    const uint64_t vt_actor = table(), vt_chest = table(), vt_other = table();
+    for (size_t i = 0; i < 4000; i++) { float f[2] = {(float)(rng() % 1000) / 7, (float)(rng() % 90)}; memcpy(heap + 0x100000 + rng() % 0x400000 / 4 * 4, f, 8); }
+    heap_at = 0x600000;
+    const uint64_t pool = put(heap, heap_at, 64 * 32);    // hitboxes in a row, each with width and height
+    int used = 0;
+    auto spawn = [&] {
+        Actor a = make_actor(vt_actor);
+        a.box = pool + (uint64_t)used++ * 32;
+        w64(a.obj + OFF_BOX, a.box);
+        look(a, 3, (float)(rng() % 300));
+        return a;
+    };
+    auto put_box = [](const Actor &a, Vec3 p, float w, float h) { place(a, p, w, h); const float s[2] = {w, h}; memcpy((void *)(a.box + 24), s, 8); };
+    Vec3 pos{-812.5f, 70, 2300.5f};
+    float yaw = 40, pitch = 5;
+    const Actor me = spawn(), other = spawn(), idle = spawn(), cow = spawn(), zombie = spawn();
+    const uint64_t copy = put(heap, heap_at, 32);         // a copy of my box that nothing points to
+    std::vector<uint64_t> chests;
+    for (int i = 0; i < 5; i++) {
+        heap_at += 0x300;
+        const uint64_t c = put(heap, heap_at, 0x200);
+        w64(c, vt_chest);
+        const int32_t p[3] = {-813 + i * 4, 70, 2303 + i};
+        memcpy((void *)(c + 0x34), p, 12);
+        chests.push_back(c);
+    }
+    const uint64_t behind = put(heap, heap_at, 0x100); w64(behind, vt_other);
+    const int32_t bp[3] = {-813, 70, 2305}; memcpy((void *)(behind + 0x10), bp, 12);
+
+    g_config.esp_player = g_config.esp_chest = g_config.esp_hostile = g_config.esp_passive = true;
+    int t = 0;
+    auto step = [&](uint8_t lx, uint8_t ly, uint8_t rx, uint8_t ry) {
+        clock_us += 8000; t++;
+        if (ly != 128) pos.z += (ly < 128 ? 0.034f : -0.034f);
+        if (rx != 128) yaw += rx > 128 ? 0.6f : -0.6f;
+        if (ry != 128) pitch += ry > 128 ? 0.15f : -0.15f;
+        put_box(me, pos, 0.6f, 1.8f); look(me, pitch, yaw);
+        memcpy((void *)copy, (void *)me.box, 32);
+        put_box(other, {pos.x + 5 + sinf((float)t * 0.01f) * 2, 70, 2310}, 0.6f, 1.8f);   // walks all the time
+        put_box(idle, {-800, 70, 2310}, 0.6f, 1.8f);                                      // never moved: may be a leftover
+        put_box(cow, {-805 + sinf((float)t * 0.01f), 70, 2310}, 0.9f, 1.3f);
+        put_box(zombie, {-820 + sinf((float)t * 0.01f), 70, 2310}, 0.6f, 1.9f);
+        read_pad(0, lx, ly, rx, ry);
+        world::tick(clock_us);
+    };
+    static Snapshot s;
+    int found = -1, ready = -1;
+    for (int i = 0; i < 12000 && ready < 0; i++) {        // walk forward, rest, back, rest, look right, down, left, up
+        const int ph = i / 125 % 8;
+        step(128, ph == 0 ? 0 : ph == 2 ? 255 : 128, ph == 4 ? 240 : ph == 6 ? 10 : 128, ph == 5 ? 240 : ph == 7 ? 10 : 128);
+        world::snapshot(s);
+        if (s.have_pos && found < 0) found = i;
+        if (s.have_view) ready = i;
+    }
+    static char rep[16384];
+    world::report(rep, sizeof(rep));
+    printf("plain: self after %.1f s, view after %.1f s\n", found * 0.008, ready * 0.008);
+    CHECK(ready >= 0);
+    CHECK(length(s.pos - pos) < 0.1f && fabsf(s.yaw - yaw) < 1 && fabsf(s.pitch - pitch) < 1);
+    pos = {-812.5f, 70, 2300.5f}; yaw = 0; pitch = 25;    // looking at the chest at -813, 70, 2303
+    for (int i = 0; i < 200; i++) step(128, 128, 128, 128);
+    CHECK(world::count(Kind::Player) == 1 && world::count(Kind::Passive) == 1 && world::count(Kind::Hostile) == 1);
+    CHECK(world::count(Kind::Chest) == 0);
+    world::learn_chest();
+    for (int i = 0; i < 400; i++) step(128, 128, 128, 128);
+    world::report(rep, sizeof(rep));
+    CHECK(strstr(rep, "off=52"));                         // 0x34
+    CHECK(world::count(Kind::Chest) == 5 && !f_chest.empty());
+    if (fails) printf("%s", rep);
+    shot("/tmp/mc_plain.ppm");
+
+    // Another world: a new object, the view is known after a few steps, without looking around
+    memset((void *)me.obj, 0, 0x800); memset((void *)me.box, 0, 32); memset((void *)copy, 0, 32);
+    world::tick(clock_us += 8000);
+    for (int i = 0; i < 50; i++) { clock_us += 200000; read_pad(0); world::tick(clock_us); }
+    world::snapshot(s); CHECK(!s.have_view);
+    const Actor again = spawn();
+    for (int i = 0; i < 1500; i++) {
+        clock_us += 8000;
+        const bool go = i / 125 % 2 == 0;
+        if (go) pos.z += 0.034f;
+        put_box(again, pos, 0.6f, 1.8f); look(again, 5, 77);
+        read_pad(0, 128, go ? 0 : 128); world::tick(clock_us);
+    }
+    world::snapshot(s); CHECK(s.have_view && s.yaw == 77);
+    printf(fails ? "plain: %d checks failed\n" : "plain: all checks passed\n", fails);
+    return fails != 0;
+}
+
 int main(int argc, char **argv) {
+    if (argc > 1 && !strcmp(argv[1], "plain")) { config::defaults(); return plain_test(); }
     const std::string code = argc > 1 ? argv[1] : "";
     config::defaults();
     key::init();

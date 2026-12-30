@@ -6,9 +6,8 @@
 #include <cstdint>
 #include "platform.h"
 
-#define MC_VERSION  "1.0.1"
+#define MC_VERSION  "1.1.0"
 #define MC_DIR      "/data/KyasHub/"
-#define MC_SITE     "kyas-activate.vincent-holm.workers.dev"
 
 namespace mc {
 
@@ -56,6 +55,7 @@ void snapshot(Snapshot &out);                // any thread
 bool needed();                               // a feature that needs game data is on
 const char *step();                          // what the search is doing or waiting for
 int  count(Kind k);
+void learn_chest();                          // any thread: the player looks at a chest
 size_t report(char *out, size_t size);
 }
 namespace pad  { Sticks sticks(); int measured_cps(); }

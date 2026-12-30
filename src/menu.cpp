@@ -49,6 +49,7 @@ static const Row ESP[] = {
     TOGGLE("3D boxes", boxes3d),
     TOGGLE("Tracers", tracers),
     TOGGLE("Name and distance", labels),
+    ACTION("Learn chest (look at one, press X)", world::learn_chest),
     INT("Range", range, 10, 300, 10, " m"),
     INT("Field of view", fov, 30, 120, 1, ""),
 };
@@ -175,8 +176,8 @@ static void draw_key(const canvas_t *c, int x, int y, uint32_t accent) {
     char b[96];
     draw_text(c, x, y, "Free, but you need to be on the KyasHub Discord.", TEXT);
     y += line + 4 * s;
-    draw_text(c, x, y, "1. Open this page on your phone:", DIM);        y += line;
-    draw_text(c, x, y, MC_SITE, accent);                                y += line;
+    draw_text(c, x, y, "1. On the KyasHub Discord, open this channel:", DIM);        y += line;
+    draw_text(c, x, y, "#get-code   (Minecraft button)", accent);                                y += line;
     draw_text(c, x, y, "2. Type in your console number:", DIM);
     snprintf(b, sizeof(b), "%s", key::device());
     draw_text(c, x + 34 * char_w(c), y, b, accent);                     y += line;
@@ -214,7 +215,7 @@ static void draw_status(const canvas_t *c, int x, int y) {
 }
 
 void draw(const canvas_t *c) {
-    const int s = c->scale, w = 342 * s, h = 224 * s, x = (c->width - w) / 2, y = (c->height - h) / 2;
+    const int s = c->scale, w = 342 * s, h = 238 * s, x = (c->width - w) / 2, y = (c->height - h) / 2;
     const uint32_t accent = ACCENTS[g_config.accent & 3];
     const int tab = s_tab, row = s_row;
     const Tab &t = TABS[tab];
