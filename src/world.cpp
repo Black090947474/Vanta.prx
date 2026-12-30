@@ -261,7 +261,7 @@ static Cand s_cand[MAX_CAND];
 static int  s_cands;
 static uint64_t s_cand_for;
 
-static float turn(float a, float b) { float d = fmodf(a - b, 360.0f); return d > 180 ? d - 360 : d < -180 ? d + 360 : d; }
+static float turn(float a, float b) { const float d = a - b; return d - 360.0f * (float)ifloor(d / 360.0f + 0.5f); }
 
 static bool read_rot(uint64_t obj, Ref f, float &pitch, float &yaw) {
     float v[2];

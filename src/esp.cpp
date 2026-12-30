@@ -14,7 +14,7 @@ struct Cam { float x, y, z; };                      // right, up, forward
 static View make_view(const Snapshot &s, const canvas_t *c) {
     const float sy = sinf(s.yaw * RAD), cy = cosf(s.yaw * RAD), sp = sinf(s.pitch * RAD), cp = cosf(s.pitch * RAD);
     return {s.eye, {-cy, 0, -sy}, {-sy * sp, cp, cy * sp}, {-sy * cp, -sp, cy * cp},
-            (float)c->height * 0.5f / tanf((float)g_config.fov * 0.5f * RAD), c->width, c->height};
+            (float)c->height * 0.5f * cosf((float)g_config.fov * 0.5f * RAD) / sinf((float)g_config.fov * 0.5f * RAD), c->width, c->height};
 }
 static Cam to_cam(const View &v, Vec3 p) {
     const Vec3 d = p - v.eye;
@@ -145,7 +145,7 @@ void draw(const canvas_t *c) {
     }
     if (g.cps_counter) { snprintf(t, sizeof(t), "CPS %d", pad::measured_cps()); plate(c, 8 * k, y, t, TEXT); y += 14 * k; }
     if (g.coords && s.have_pos) {
-        snprintf(t, sizeof(t), "X %d  Y %d  Z %d", (int)floorf(s.pos.x), (int)floorf(s.pos.y), (int)floorf(s.pos.z));
+        snprintf(t, sizeof(t), "X %d  Y %d  Z %d", ifloor(s.pos.x), ifloor(s.pos.y), ifloor(s.pos.z));
         plate(c, 8 * k, y, t, TEXT);
         y += 14 * k;
     }

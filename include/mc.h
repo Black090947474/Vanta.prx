@@ -16,6 +16,7 @@ struct Vec3 { float x = 0, y = 0, z = 0; };
 inline Vec3  operator-(Vec3 a, Vec3 b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
 inline float dot(Vec3 a, Vec3 b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
 inline float length(Vec3 a) { return sqrtf(dot(a, a)); }
+inline int   ifloor(float v) { const int i = (int)v; return (float)i > v ? i - 1 : i; }
 struct Box { Vec3 lo, hi; };
 inline Vec3 foot(const Box &b) { return {(b.lo.x + b.hi.x) / 2, b.lo.y, (b.lo.z + b.hi.z) / 2}; }
 

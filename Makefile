@@ -14,7 +14,7 @@ FSELF  := $(OO_PS4_TOOLCHAIN)/bin/linux/create-fself
 OBJS   := $(patsubst src/%,$(BUILD)/%.o,$(wildcard src/*.c src/*.cpp))
 LIBS   := -lSceLibcInternal -lGoldHEN_Hook -lkernel -lSceSysmodule -lScePad -lSceUserService
 
-FLAGS  := --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -O2 -Wall -Wextra -Wno-unused-parameter \
+FLAGS  := --target=x86_64-pc-freebsd12-elf -fPIC -funwind-tables -O2 -Wall -Wextra -Wno-unused-parameter -fno-builtin-bcmp \
           -isysroot $(OO_PS4_TOOLCHAIN) -Iinclude -D_GNU_SOURCE -I$(BUILD)
 CINC   := -isystem $(OO_PS4_TOOLCHAIN)/include -isystem $(GOLDHEN_SDK)/include
 CXXF   := -std=c++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics -isystem $(OO_PS4_TOOLCHAIN)/include/c++/v1
